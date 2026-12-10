@@ -26,6 +26,12 @@ dev = [
     "pandas>=2.2,<2.3",
     "pytest>=8",
 ]
+eda = [
+    "jupyterlab>=4.6.7",
+    "matplotlib>=3.11.2",
+    "pyarrow>=12,<16",
+    "seaborn>=0.13.2",
+]
 
 [build-system]
 requires = ["hatchling"]
