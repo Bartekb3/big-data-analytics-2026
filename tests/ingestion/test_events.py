@@ -90,6 +90,17 @@ def test_roblox_games_body_that_is_not_an_object_or_has_bad_items():
     assert parsed.observations == [] and parsed.dropped == 3
 
 
+def test_roblox_games_placeholder_with_id_0_is_dropped():
+    # recorded answer for a game Roblox cannot return; its year-1 dates are outside pandas' range
+    placeholder = {"id": 0, "rootPlaceId": 0, "name": "[TITLE UNAVAILABLE]", "description": "", "playing": 0,
+                   "visits": 0, "favoritedCount": 0, "created": "0001-01-01T05:51:00Z",
+                   "updated": "0001-01-01T05:51:00Z"}
+    real = load("roblox_games")["data"][0]
+    parsed = events.parse_roblox_games({"data": [placeholder, real]}, REQ)
+    assert parsed.dropped == 1
+    assert [o.key for o in parsed.observations] == [("roblox_games", real["id"])]
+
+
 # ------------------------------------------------------------------ votes and sorts
 
 
