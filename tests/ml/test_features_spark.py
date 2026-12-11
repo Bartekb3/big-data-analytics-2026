@@ -1,0 +1,133 @@
+import math
+from datetime import UTC, datetime
+
+import pytest
+from gametrend.ml.features import (
+    add_history_hours,
+    add_time_features,
+    add_trailing_mean,
+)
+
+pytestmark = pytest.mark.spark
+
+
+@pytest.fixture(scope="module")
+def spark():
+    from pyspark.sql import SparkSession
+
+    session = (
+        SparkSession.builder
+        .master("local[2]")
+        .appName("ml-features-test")
+        .config("spark.sql.session.timeZone", "UTC")
+        .getOrCreate()
+    )
+    yield session
+    session.stop()
+
+
+def at(day, hour):
+    return datetime(2026, 11, day, hour, tzinfo=UTC)
+
+
+def trailing_means(spark, rows):
+    df = spark.createDataFrame(rows, "id long, hour_ts timestamp, players int")
+    result = add_trailing_mean(df).orderBy("id", "hour_ts").collect()
+    return [row["trailing_mean"] for row in result]
+
+
+def history_hours(spark, rows):
+    df = spark.createDataFrame(rows, "id long, hour_ts timestamp, players int")
+    result = add_history_hours(df).orderBy("id", "hour_ts").collect()
+    return [row["history_hours"] for row in result]
+
+
+def time_features(spark, rows):
+    df = spark.createDataFrame(rows, "id long, hour_ts timestamp, players int")
+    result = add_time_features(df).orderBy("id", "hour_ts").collect()
+    return [(row["is_weekend"], row["hour"]) for row in result]
+
+
+def test_current_hour_is_not_in_the_mean(spark):
+    rows = [(1, at(6, 10), 100), (1, at(6, 11), 100), (1, at(6, 12), 1000)]
+    assert trailing_means(spark, rows)[2] == pytest.approx(math.log1p(100))
+
+
+def test_first_hour_has_no_mean(spark):
+    rows = [(1, at(6, 10), 100)]
+    assert trailing_means(spark, rows)[0] is None
+
+
+def test_two_games_do_not_mix(spark):
+    rows = [
+        (1, at(6, 9), 100),
+        (2, at(6, 10), 200),
+        (1, at(6, 11), 300),
+        (2, at(6, 11), 400),
+        (1, at(6, 12), 500),
+        (2, at(6, 12), 600),
+    ]
+    assert trailing_means(spark, rows) == [
+        None,
+        pytest.approx(math.log1p(100)),
+        pytest.approx((math.log1p(100) + math.log1p(300)) / 2),
+        None,
+        pytest.approx(math.log1p(200)),
+        pytest.approx((math.log1p(200) + math.log1p(400)) / 2),
+    ]
+
+
+def test_max_7_days_past(spark):
+    rows = [
+        (1, at(1, 10), 100),
+        (1, at(7, 10), 150),
+        (1, at(8, 10), 200),
+        (1, at(9, 10), 250),
+    ]
+    assert trailing_means(spark, rows) == [
+        None,
+        pytest.approx(math.log1p(100)),
+        pytest.approx((math.log1p(100) + math.log1p(150)) / 2),
+        pytest.approx((math.log1p(150) + math.log1p(200)) / 2),
+    ]
+
+
+def test_hours_from_first_read(spark):
+    rows = [(1, at(6, 10), 100), (1, at(6, 11), 150)]
+    assert history_hours(spark, rows) == [0, 1]
+
+
+def test_history_counts_time_not_rows(spark):
+    rows = [(1, at(6, 10), 100), (1, at(6, 11), 100), (1, at(7, 10), 100)]
+    assert history_hours(spark, rows) == [0, 1, 24]
+
+
+def test_history_starts_at_first_player_count(spark):
+    rows = [(1, at(6, 10), None), (1, at(7, 9), 5), (1, at(7, 10), 5)]
+    assert history_hours(spark, rows) == [None, 0, 1]
+
+
+def test_missing_players_do_not_reset_history(spark):
+    rows = [(1, at(6, 10), 5), (1, at(7, 10), None), (1, at(7, 11), 5)]
+    assert history_hours(spark, rows) == [0, 24, 25]
+
+
+def test_history_of_two_games_does_not_mix(spark):
+    rows = [
+        (2, at(6, 11), 50),
+        (1, at(6, 10), 100),
+        (2, at(6, 12), 50),
+        (1, at(6, 11), 100),
+    ]
+    assert history_hours(spark, rows) == [0, 1, 0, 1]
+
+
+def test_weekend_and_hour_at_day_boundaries(spark):
+    rows = [
+        (1, at(6, 10), 1),  # piątek
+        (1, at(6, 23), 1),  # koniec piątku
+        (1, at(7, 0), 1),  # początek soboty
+        (1, at(8, 23), 1),  # koniec niedzieli
+        (1, at(9, 0), 1),  # początek poniedziałku
+    ]
+    assert time_features(spark, rows) == [(0, 10), (0, 23), (1, 0), (1, 23), (0, 0)]
