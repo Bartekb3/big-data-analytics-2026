@@ -18,12 +18,13 @@ spark = [
     "pyarrow>=12,<16",
     "pyspark==3.5.9",
 ]
-# archive dataset builder (gametrend.ml.build_dataset) and notebooks/eda.ipynb, on the host
+# archive dataset builder (gametrend.ml.build_dataset) and the notebooks in notebooks/, on the host
 eda = [
     "numpy>=1.24,<2",
     "pandas>=2.2,<2.3",
     "pyarrow>=12,<16",
     "matplotlib>=3.8",
+    "seaborn>=0.13",
     "jupyter>=1.0",
 ]
 # Streamlit dashboard (streamlit run src/gametrend/dashboard/app.py), on the host

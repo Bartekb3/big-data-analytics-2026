@@ -48,7 +48,8 @@ Single source of truth for the design of GameTrend Radar. Start here, then open 
 | this file, § Owners | packages, owners, `git config user.name`, GitHub handles | - |
 | [RUNNING.md](RUNNING.md) | prerequisites, setup, services and ports, run and test commands, troubleshooting | living |
 | [_template.md](_template.md) | structure of an area document | - |
-| [../notebooks/eda.ipynb](../notebooks/eda.ipynb) | exploratory analysis of the archive (figures and statistics for the M3 report, written to `docs/M3/figures/`); input: [ml § Archive dataset](ml/README.md#archive-dataset) | living |
+| [../notebooks/eda_simple.ipynb](../notebooks/eda_simple.ipynb) | short exploratory analysis of the archive (figures and statistics for the M3 report, written to `docs/M3/figures/`); input: [ml § Archive dataset](ml/README.md#archive-dataset) | living |
+| [../notebooks/eda_detailed.ipynb](../notebooks/eda_detailed.ipynb) | detailed exploratory analysis in Polish: data quality (false zeros, gaps, jumps), distributions, daily rhythm, feature comparisons for both models, the data and feature decisions behind them; input: the Parquet master dataset copied to `~/gametrend-data/master` | living |
 | **Contracts** | | |
 | [contracts/conventions.md](contracts/conventions.md) | types, timestamps, IDs, missing values, keys | agreed |
 | [contracts/kafka-topics.md](contracts/kafka-topics.md) | Kafka topics and their settings (partitions, retention), event payloads, producers and consumers | agreed |

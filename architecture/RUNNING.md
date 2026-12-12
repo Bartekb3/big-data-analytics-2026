@@ -12,7 +12,7 @@ How to set up, start and test the project **in its current state of implementati
 | speed | yes (in Docker, profile `spark`) | see [Running each area](#running-each-area) |
 | batch (sink, hourly aggregates, retention) | yes (in Docker, profile `spark`); tracked set not yet | see [Running each area](#running-each-area) |
 | mock API | yes | see [Running each area](#running-each-area) (no Docker image yet) |
-| ml archive dataset and EDA notebook | yes (on this computer) | see [Running each area](#running-each-area) |
+| ml archive dataset and EDA notebooks | yes (on this computer) | see [Running each area](#running-each-area) |
 | ml bootstrap training, daily retraining | yes (bootstrap in the Spark image; retraining as a step of batch) | see [Running each area](#running-each-area) |
 | matching (run, labelling export, evaluation) | yes (on this computer, by hand; not scheduled in batch yet) | see [Running each area](#running-each-area) |
 | dashboard | yes (on this computer; no Compose service yet) | see [Running each area](#running-each-area) |
@@ -29,7 +29,7 @@ How to set up, start and test the project **in its current state of implementati
 
 ```
 uv sync                       # create .venv and install dependencies, with pandas, pyarrow, rapidfuzz and scikit-learn for tests and matching (without pyspark, which only the Spark image installs)
-uv sync --extra eda           # instead, for the ml archive dataset and the EDA notebook: adds matplotlib and jupyter
+uv sync --extra eda           # instead, for the ml archive dataset and the EDA notebooks: adds matplotlib, seaborn and jupyter
 uv sync --extra dashboard     # instead, for the dashboard: adds streamlit and plotly
 cp .env.example .env          # local configuration (never commit .env)
 ```
@@ -121,7 +121,8 @@ docker run --rm -v gametrend_master-data:/data/master:ro -v "${PWD}/export:/out"
 | batch | `docker compose --profile spark up -d batch`, log: `docker compose logs -f batch` | Kafka, MongoDB, Spark image, `/data/master` volume; events in Kafka (ingestion) |
 | matching | `uv run python -m gametrend.matching run` (options `--threshold-tracked`, `--threshold-untracked`); labelling files: `... export` (options `--out`, default `export/matching`; `--force`; `--dataset gametrend-data/derived` to read the archive dataset instead of MongoDB); precision: `... evaluate docs/M3/matching/sample.csv`; `run` and `export` without `--dataset` need `MONGO_URI`; both take `--api-url` | `run`: MongoDB with `games` and `game_metrics` (ingestion and speed on the mock); `export --dataset`: the [ml archive dataset](#running-each-area); both: the mock API with its replay time in the search window |
 | ml archive dataset | `uv run --extra eda python -m gametrend.ml.build_dataset` (options `--raw`, default `gametrend-data/raw`; `--out`, default `gametrend-data/derived`; `--window-hours`, default 6) | a collector archive |
-| EDA notebook | `uv run --extra eda jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=600 notebooks/eda.ipynb` | the ml archive dataset |
+| EDA notebook (short) | `uv run --extra eda jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=600 notebooks/eda_simple.ipynb` | the ml archive dataset |
+| EDA notebook (detailed) | open `notebooks/eda_detailed.ipynb` with `uv run --extra eda jupyter notebook`; its results are stored in the file, a rerun needs the Parquet master dataset in `~/gametrend-data/master` | the Parquet master dataset |
 | ml bootstrap training | `docker compose run --rm --no-deps -v "${PWD}/gametrend-data/derived:/app/gametrend-data/derived:ro" -v "${PWD}/infra/models:/app/infra/models" batch python -m gametrend.ml.bootstrap` (options `--data`, default `gametrend-data/derived`; `--out`, default `infra/models/bootstrap.json`) | Spark image, the ml archive dataset |
 | ml daily retraining | a step of `batch` (see below) | batch running, at least 3 complete days in `game_metrics_hourly` |
 | dashboard | `uv run --extra dashboard streamlit run src/gametrend/dashboard/app.py`, then http://localhost:8501; needs `MONGO_URI` | MongoDB with data (ingestion and speed on the mock; `bv_matches` from matching, models from `mongo-init` / batch) |

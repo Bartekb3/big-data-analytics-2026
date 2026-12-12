@@ -15,7 +15,7 @@ Package D, see [owners](../README.md#owners).
 | expected players model (Roblox) | implemented | |
 | +3 h projection model (per platform) | implemented | |
 | projection evaluation (`model_health`) | implemented | |
-| archive dataset (`build_dataset`) | implemented | the bootstrap's input and the EDA notebook's |
+| archive dataset (`build_dataset`) | implemented | the bootstrap's input and `notebooks/eda_simple.ipynb`'s |
 | bootstrap training (script on the archive) | implemented | `infra/models/bootstrap.json`; results in [Bootstrap results](#bootstrap-results) |
 | daily retraining (batch step) | implemented | |
 
@@ -71,7 +71,7 @@ One training function (`train_run`) is used by both runs. Its input is hourly ro
 
 ### Archive dataset
 
-Built once by hand (`python -m gametrend.ml.build_dataset`, [RUNNING.md](../RUNNING.md#running-each-area)) from the collector raw archive into `gametrend-data/derived/` (not committed); read by the bootstrap run and by `notebooks/eda.ipynb`.
+Built once by hand (`python -m gametrend.ml.build_dataset`, [RUNNING.md](../RUNNING.md#running-each-area)) from the collector raw archive into `gametrend-data/derived/` (not committed); read by the bootstrap run and by `notebooks/eda_simple.ipynb`.
 
 - Path of a raw record: recorded response -> ingestion parsers (event time = `requested_at`) -> shared contract check -> events -> batch `aggregate_game` (hourly rows) and batch `game_buckets` (5-minute buckets, the same ones `aggregate_game` computes its hours from); `meta` events -> the `games` fields as speed builds them. Only the feeds with hourly or metadata fields are read (`roblox_games`, `roblox_votes`, `steam_players`, `steam_appdetails`).
 - Files (Parquet, absent values null, timestamps UTC):
