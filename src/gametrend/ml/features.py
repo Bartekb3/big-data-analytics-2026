@@ -13,6 +13,7 @@ HOURLY_SCHEMA = StructType([
 ])
 TRAILING_DAYS = 7
 SUNDAY, SATURDAY = 1, 7
+MIN_HISTORY_HOURS = 24
 
 
 def read_hourly(spark, db, platform, start, end):
@@ -66,3 +67,15 @@ def add_time_features(df):
         "is_weekend",
         F.when(F.dayofweek("hour_ts").isin([SUNDAY, SATURDAY]), 1).otherwise(0),
     ).withColumn("hour", F.hour("hour_ts"))
+
+
+def select_training_rows(df, start, end):
+    from pyspark.sql import functions as F
+
+    return df.where(
+        (F.col("hour_ts") >= start)
+        & (F.col("hour_ts") < end)
+        & (F.col("players").isNotNull())
+        & (F.col("history_hours") >= MIN_HISTORY_HOURS)
+        & (F.col("trailing_mean").isNotNull())
+    )

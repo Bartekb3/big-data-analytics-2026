@@ -6,6 +6,7 @@ from gametrend.ml.features import (
     add_history_hours,
     add_time_features,
     add_trailing_mean,
+    select_training_rows,
 )
 
 pytestmark = pytest.mark.spark
@@ -131,3 +132,48 @@ def test_weekend_and_hour_at_day_boundaries(spark):
         (1, at(9, 0), 1),  # początek poniedziałku
     ]
     assert time_features(spark, rows) == [(0, 10), (0, 23), (1, 0), (1, 23), (0, 0)]
+
+
+TRAINING_COLUMNS = (
+    "id long, hour_ts timestamp, players int, history_hours int, trailing_mean double"
+)
+
+
+def selected_players(spark, rows, start=at(6, 0), end=at(7, 0)):
+    """Players of the rows that are kept; every test row has its own players value."""
+    df = spark.createDataFrame(rows, TRAINING_COLUMNS)
+    return sorted(row["players"] for row in select_training_rows(df, start, end).collect())
+
+
+def test_keeps_a_complete_row(spark):
+    rows = [(1, at(6, 10), 5, 30, 1.0)]
+    assert selected_players(spark, rows) == [5]
+
+
+def test_window_includes_start_and_excludes_end(spark):
+    rows = [
+        (1, at(5, 23), 1, 30, 1.0),  # przed start
+        (1, at(6, 0), 2, 30, 1.0),  # równo start
+        (1, at(6, 23), 3, 30, 1.0),  # ostatnia godzina okna
+        (1, at(7, 0), 4, 30, 1.0),  # równo end
+    ]
+    assert selected_players(spark, rows) == [2, 3]
+
+
+def test_needs_24_hours_of_history(spark):
+    rows = [
+        (1, at(6, 10), 1, 23, 1.0),
+        (1, at(6, 11), 2, 24, 1.0),
+        (1, at(6, 12), 3, None, 1.0),
+    ]
+    assert selected_players(spark, rows) == [2]
+
+
+def test_drops_rows_without_players(spark):
+    rows = [(1, at(6, 10), None, 30, 1.0), (1, at(6, 11), 7, 30, 1.0)]
+    assert selected_players(spark, rows) == [7]
+
+
+def test_drops_rows_without_trailing_mean(spark):
+    rows = [(1, at(6, 10), 1, 30, None), (1, at(6, 11), 2, 30, 1.0)]
+    assert selected_players(spark, rows) == [2]
