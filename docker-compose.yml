@@ -101,7 +101,8 @@ services:
       start_period: 15s
 
   # Runs once when mongod is healthy: initiates rs0 if needed, waits for PRIMARY, creates the contract's indexes,
-  # then exits. Same rules as kafka-init: wait for it with "docker compose wait", or depend on it with
+  # loads the bootstrap model (infra/models/bootstrap.json, skipped when the file is missing), then exits.
+  # Same rules as kafka-init: wait for it with "docker compose wait", or depend on it with
   # service_completed_successfully.
   mongo-init:
     image: mongo:7.0.16
@@ -110,6 +111,7 @@ services:
         condition: service_healthy
     volumes:
       - ./infra/init-mongo.js:/init-mongo.js:ro
+      - ./infra/models:/models:ro
     # Paths the image declares as volumes; this service uses neither.
     tmpfs:
       - /data/db
@@ -150,6 +152,8 @@ services:
       # BATCH_RETENTION_HOURS e.g. 48 (minimum 25).
       BATCH_INTERVAL_S: ${BATCH_INTERVAL_S:-3600}
       BATCH_RETENTION_HOURS: ${BATCH_RETENTION_HOURS:-336}
+      # Daily model retraining step: on / off (e.g. off for the demo: speed keeps the bootstrap model)
+      ML_RETRAIN: ${ML_RETRAIN:-on}
     mem_limit: 2560m
     ports:
       - "127.0.0.1:4041:4040"    # Spark UI

@@ -43,3 +43,15 @@ def test_invalid_values(field, value):
 
 def test_retention_minimum_is_allowed():
     assert Settings("k", "m", "/c", "/m", retention_hours=25).retention == timedelta(hours=25)
+
+
+def test_ml_retrain_is_on_by_default_and_switched_off_with_off():
+    assert settings_from_env(ENV).ml_retrain is True
+    assert settings_from_env({**ENV, "ML_RETRAIN": "off"}).ml_retrain is False
+    assert settings_from_env({**ENV, "ML_RETRAIN": " OFF "}).ml_retrain is False
+    assert settings_from_env({**ENV, "ML_RETRAIN": "on"}).ml_retrain is True
+
+
+def test_ml_retrain_rejects_other_values():
+    with pytest.raises(ValueError, match="ML_RETRAIN"):
+        settings_from_env({**ENV, "ML_RETRAIN": "false"})

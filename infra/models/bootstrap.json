@@ -1,0 +1,526 @@
+{
+  "model_coeffs": [
+    {
+      "model": "expected_players",
+      "platform": "roblox",
+      "source": "bootstrap",
+      "trained_at": {
+        "$date": {
+          "$numberLong": "1794355200000"
+        }
+      },
+      "coeffs": {
+        "hour_1": {
+          "$numberDouble": "-0.007033992225626203"
+        },
+        "hour_2": {
+          "$numberDouble": "-0.05893114005198835"
+        },
+        "hour_3": {
+          "$numberDouble": "-0.13237512047875752"
+        },
+        "hour_4": {
+          "$numberDouble": "-0.21451747039226526"
+        },
+        "hour_5": {
+          "$numberDouble": "-0.2823881759423072"
+        },
+        "hour_6": {
+          "$numberDouble": "-0.32105745606623287"
+        },
+        "hour_7": {
+          "$numberDouble": "-0.3340058760586846"
+        },
+        "hour_8": {
+          "$numberDouble": "-0.3380242735715133"
+        },
+        "hour_9": {
+          "$numberDouble": "-0.2955367117462273"
+        },
+        "hour_10": {
+          "$numberDouble": "-0.24918961664466327"
+        },
+        "hour_11": {
+          "$numberDouble": "-0.135419621224216"
+        },
+        "hour_12": {
+          "$numberDouble": "-0.02431504824906394"
+        },
+        "hour_13": {
+          "$numberDouble": "0.053332853645529844"
+        },
+        "hour_14": {
+          "$numberDouble": "0.08512959498824325"
+        },
+        "hour_15": {
+          "$numberDouble": "0.10614044788904728"
+        },
+        "hour_16": {
+          "$numberDouble": "0.14325808305030488"
+        },
+        "hour_17": {
+          "$numberDouble": "0.13899327058060593"
+        },
+        "hour_18": {
+          "$numberDouble": "0.11203420672178956"
+        },
+        "hour_19": {
+          "$numberDouble": "0.08275984640225714"
+        },
+        "hour_20": {
+          "$numberDouble": "0.025378448318268024"
+        },
+        "hour_21": {
+          "$numberDouble": "-0.028595013318932463"
+        },
+        "hour_22": {
+          "$numberDouble": "-0.06200758302268631"
+        },
+        "hour_23": {
+          "$numberDouble": "-0.06440210881503408"
+        },
+        "genre_Adventure": {
+          "$numberDouble": "-0.01327598074158718"
+        },
+        "genre_Education": {
+          "$numberDouble": "-0.02558083301495066"
+        },
+        "genre_Entertainment": {
+          "$numberDouble": "-0.006312262946051964"
+        },
+        "genre_Obby & Platformer": {
+          "$numberDouble": "-0.010797416841413844"
+        },
+        "genre_Party & Casual": {
+          "$numberDouble": "-0.030750625894352904"
+        },
+        "genre_Puzzle": {
+          "$numberDouble": "-0.032432218810870175"
+        },
+        "genre_RPG": {
+          "$numberDouble": "-0.07949060688000568"
+        },
+        "genre_Roleplay & Avatar Sim": {
+          "$numberDouble": "0.01367165915722919"
+        },
+        "genre_Shooter": {
+          "$numberDouble": "-0.05431297640302607"
+        },
+        "genre_Shopping": {
+          "$numberDouble": "-0.04261784694680576"
+        },
+        "genre_Simulation": {
+          "$numberDouble": "-0.04360400139903742"
+        },
+        "genre_Social": {
+          "$numberDouble": "-0.010694989952736171"
+        },
+        "genre_Sports & Racing": {
+          "$numberDouble": "-0.0008957197418917095"
+        },
+        "genre_Strategy": {
+          "$numberDouble": "-0.045784654352663344"
+        },
+        "genre_Survival": {
+          "$numberDouble": "-0.013079214664067572"
+        },
+        "age_days": {
+          "$numberDouble": "6.942654412234722e-08"
+        },
+        "trailing_level": {
+          "$numberDouble": "1.0018241762505953"
+        },
+        "like_ratio": {
+          "$numberDouble": "0.1452519493392518"
+        },
+        "intercept": {
+          "$numberDouble": "-0.020427216171516795"
+        }
+      },
+      "preprocessing": {
+        "features": [
+          "hour_1",
+          "hour_2",
+          "hour_3",
+          "hour_4",
+          "hour_5",
+          "hour_6",
+          "hour_7",
+          "hour_8",
+          "hour_9",
+          "hour_10",
+          "hour_11",
+          "hour_12",
+          "hour_13",
+          "hour_14",
+          "hour_15",
+          "hour_16",
+          "hour_17",
+          "hour_18",
+          "hour_19",
+          "hour_20",
+          "hour_21",
+          "hour_22",
+          "hour_23",
+          "genre_Adventure",
+          "genre_Education",
+          "genre_Entertainment",
+          "genre_Obby & Platformer",
+          "genre_Party & Casual",
+          "genre_Puzzle",
+          "genre_RPG",
+          "genre_Roleplay & Avatar Sim",
+          "genre_Shooter",
+          "genre_Shopping",
+          "genre_Simulation",
+          "genre_Social",
+          "genre_Sports & Racing",
+          "genre_Strategy",
+          "genre_Survival",
+          "age_days",
+          "trailing_level",
+          "like_ratio"
+        ],
+        "genre_levels": [
+          "Action",
+          "Adventure",
+          "Education",
+          "Entertainment",
+          "Obby & Platformer",
+          "Party & Casual",
+          "Puzzle",
+          "RPG",
+          "Roleplay & Avatar Sim",
+          "Shooter",
+          "Shopping",
+          "Simulation",
+          "Social",
+          "Sports & Racing",
+          "Strategy",
+          "Survival"
+        ]
+      },
+      "train_from": {
+        "$date": {
+          "$numberLong": "1793923200000"
+        }
+      },
+      "train_to": {
+        "$date": {
+          "$numberLong": "1794182400000"
+        }
+      },
+      "rmse": {
+        "$numberDouble": "10065.328700455691"
+      },
+      "n_eval": {
+        "$numberInt": "36333"
+      },
+      "r2": {
+        "$numberDouble": "0.9398792844623562"
+      }
+    },
+    {
+      "model": "projection_3h",
+      "platform": "roblox",
+      "source": "bootstrap",
+      "trained_at": {
+        "$date": {
+          "$numberLong": "1794355200000"
+        }
+      },
+      "coeffs": {
+        "level": {
+          "$numberDouble": "0.9871926763579021"
+        },
+        "slope": {
+          "$numberDouble": "0.05452761419908434"
+        },
+        "target_hour_1": {
+          "$numberDouble": "0.018000265951211552"
+        },
+        "target_hour_2": {
+          "$numberDouble": "-0.04193051602136235"
+        },
+        "target_hour_3": {
+          "$numberDouble": "-0.10659100298940805"
+        },
+        "target_hour_4": {
+          "$numberDouble": "-0.18690159398087824"
+        },
+        "target_hour_5": {
+          "$numberDouble": "-0.19126649989094419"
+        },
+        "target_hour_6": {
+          "$numberDouble": "-0.1521940695251409"
+        },
+        "target_hour_7": {
+          "$numberDouble": "-0.075791731288185"
+        },
+        "target_hour_8": {
+          "$numberDouble": "-0.020979154977900257"
+        },
+        "target_hour_9": {
+          "$numberDouble": "0.06773756489303334"
+        },
+        "target_hour_10": {
+          "$numberDouble": "0.13221711229670796"
+        },
+        "target_hour_11": {
+          "$numberDouble": "0.2607881603984715"
+        },
+        "target_hour_12": {
+          "$numberDouble": "0.32417769087346704"
+        },
+        "target_hour_13": {
+          "$numberDouble": "0.3492913189444031"
+        },
+        "target_hour_14": {
+          "$numberDouble": "0.25767665991600003"
+        },
+        "target_hour_15": {
+          "$numberDouble": "0.16548527584053663"
+        },
+        "target_hour_16": {
+          "$numberDouble": "0.12471679185065024"
+        },
+        "target_hour_17": {
+          "$numberDouble": "0.09530804274621454"
+        },
+        "target_hour_18": {
+          "$numberDouble": "0.05728968799842454"
+        },
+        "target_hour_19": {
+          "$numberDouble": "-0.027022523078771177"
+        },
+        "target_hour_20": {
+          "$numberDouble": "-0.08069140691085806"
+        },
+        "target_hour_21": {
+          "$numberDouble": "-0.11217741166794881"
+        },
+        "target_hour_22": {
+          "$numberDouble": "-0.09244796956662048"
+        },
+        "target_hour_23": {
+          "$numberDouble": "-0.043407654719376625"
+        },
+        "intercept": {
+          "$numberDouble": "0.0531797221577344"
+        }
+      },
+      "preprocessing": {
+        "features": [
+          "level",
+          "slope",
+          "target_hour_1",
+          "target_hour_2",
+          "target_hour_3",
+          "target_hour_4",
+          "target_hour_5",
+          "target_hour_6",
+          "target_hour_7",
+          "target_hour_8",
+          "target_hour_9",
+          "target_hour_10",
+          "target_hour_11",
+          "target_hour_12",
+          "target_hour_13",
+          "target_hour_14",
+          "target_hour_15",
+          "target_hour_16",
+          "target_hour_17",
+          "target_hour_18",
+          "target_hour_19",
+          "target_hour_20",
+          "target_hour_21",
+          "target_hour_22",
+          "target_hour_23"
+        ]
+      },
+      "train_from": {
+        "$date": {
+          "$numberLong": "1793923200000"
+        }
+      },
+      "train_to": {
+        "$date": {
+          "$numberLong": "1794182400000"
+        }
+      }
+    },
+    {
+      "model": "projection_3h",
+      "platform": "steam",
+      "source": "bootstrap",
+      "trained_at": {
+        "$date": {
+          "$numberLong": "1794355200000"
+        }
+      },
+      "coeffs": {
+        "level": {
+          "$numberDouble": "0.9941490601593181"
+        },
+        "slope": {
+          "$numberDouble": "0.8550725164866578"
+        },
+        "target_hour_1": {
+          "$numberDouble": "0.20444545910429834"
+        },
+        "target_hour_2": {
+          "$numberDouble": "0.30329787823587934"
+        },
+        "target_hour_3": {
+          "$numberDouble": "0.2807039831124465"
+        },
+        "target_hour_4": {
+          "$numberDouble": "0.17516256253429222"
+        },
+        "target_hour_5": {
+          "$numberDouble": "0.05841916964988472"
+        },
+        "target_hour_6": {
+          "$numberDouble": "0.01905150727793463"
+        },
+        "target_hour_7": {
+          "$numberDouble": "0.05709252384271626"
+        },
+        "target_hour_8": {
+          "$numberDouble": "0.15901079391709294"
+        },
+        "target_hour_9": {
+          "$numberDouble": "0.26808141655843576"
+        },
+        "target_hour_10": {
+          "$numberDouble": "0.35114075630283287"
+        },
+        "target_hour_11": {
+          "$numberDouble": "0.43395110431842293"
+        },
+        "target_hour_12": {
+          "$numberDouble": "0.5003017861477909"
+        },
+        "target_hour_13": {
+          "$numberDouble": "0.5183166705914366"
+        },
+        "target_hour_14": {
+          "$numberDouble": "0.43106540486274025"
+        },
+        "target_hour_15": {
+          "$numberDouble": "0.26665266773202717"
+        },
+        "target_hour_16": {
+          "$numberDouble": "0.127747817511092"
+        },
+        "target_hour_17": {
+          "$numberDouble": "0.07841763114699131"
+        },
+        "target_hour_18": {
+          "$numberDouble": "0.12469136355615881"
+        },
+        "target_hour_19": {
+          "$numberDouble": "0.1929774606910004"
+        },
+        "target_hour_20": {
+          "$numberDouble": "0.20271508389233708"
+        },
+        "target_hour_21": {
+          "$numberDouble": "0.14147209955582737"
+        },
+        "target_hour_22": {
+          "$numberDouble": "0.043669045175818696"
+        },
+        "target_hour_23": {
+          "$numberDouble": "-0.0018840778938983103"
+        },
+        "intercept": {
+          "$numberDouble": "-0.16271691339062583"
+        }
+      },
+      "preprocessing": {
+        "features": [
+          "level",
+          "slope",
+          "target_hour_1",
+          "target_hour_2",
+          "target_hour_3",
+          "target_hour_4",
+          "target_hour_5",
+          "target_hour_6",
+          "target_hour_7",
+          "target_hour_8",
+          "target_hour_9",
+          "target_hour_10",
+          "target_hour_11",
+          "target_hour_12",
+          "target_hour_13",
+          "target_hour_14",
+          "target_hour_15",
+          "target_hour_16",
+          "target_hour_17",
+          "target_hour_18",
+          "target_hour_19",
+          "target_hour_20",
+          "target_hour_21",
+          "target_hour_22",
+          "target_hour_23"
+        ]
+      },
+      "train_from": {
+        "$date": {
+          "$numberLong": "1793923200000"
+        }
+      },
+      "train_to": {
+        "$date": {
+          "$numberLong": "1794182400000"
+        }
+      }
+    }
+  ],
+  "model_health": [
+    {
+      "platform": "roblox",
+      "source": "bootstrap",
+      "evaluated_at": {
+        "$date": {
+          "$numberLong": "1794355200000"
+        }
+      },
+      "mae_model": {
+        "$numberDouble": "753.9654327182893"
+      },
+      "mae_now": {
+        "$numberDouble": "846.8012447886236"
+      },
+      "mae_yesterday": {
+        "$numberDouble": "541.4965785642844"
+      },
+      "n": {
+        "$numberInt": "403924"
+      }
+    },
+    {
+      "platform": "steam",
+      "source": "bootstrap",
+      "evaluated_at": {
+        "$date": {
+          "$numberLong": "1794355200000"
+        }
+      },
+      "mae_model": {
+        "$numberDouble": "6597.460637148738"
+      },
+      "mae_now": {
+        "$numberDouble": "5376.372364686387"
+      },
+      "mae_yesterday": {
+        "$numberDouble": "1443.9192630145526"
+      },
+      "n": {
+        "$numberInt": "60951"
+      }
+    }
+  ]
+}

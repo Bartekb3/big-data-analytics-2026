@@ -21,7 +21,9 @@ Package B, see [owners](../README.md#owners).
 
 - [`roblox.snapshots`, `steam.players`](../contracts/kafka-topics.md) - all event kinds.
 - [`game_metrics`](../contracts/mongodb-collections.md#game_metrics) - history needed for growth and `new_visits` (and later projection features).
-- [`model_coeffs`](../contracts/mongodb-collections.md#model_coeffs) - planned with trend score and projection: latest document per model and platform, read at the start of each micro-batch.
+- [`model_coeffs`](../contracts/mongodb-collections.md#model_coeffs) - planned with trend score and projection: per model and platform, the model chosen by the [model selection rule](../contracts/mongodb-collections.md#model_coeffs) (latest `retrain`, otherwise `bootstrap`), read at the start of each micro-batch.
+- [`games`](../contracts/mongodb-collections.md#games) - planned with trend score: `genre_l1`, `created` of the Roblox games of the micro-batch, one `find` with `$in` per micro-batch.
+- [`game_metrics_hourly`](../contracts/mongodb-collections.md#game_metrics_hourly) - planned with trend score: `trailing_level`, the count of hourly documents (cold start) and `like_ratio` per game, one aggregation per micro-batch over the 7 days before each hour present in the micro-batch.
 
 ## Outputs
 
@@ -55,9 +57,9 @@ Package B, see [owners](../README.md#owners).
 
 | kind | collection | guard | field group |
 |---|---|---|---|
-| Roblox `game` | `game_metrics` | `observed_at` | `players`, `visits`, `favorites`, `updated`, `new_visits`, `growth_1h`, `growth_3h`, `growth_24h` |
+| Roblox `game` | `game_metrics` | `observed_at` | `players`, `visits`, `favorites`, `updated`, `new_visits`, `growth_1h`, `growth_3h`, `growth_24h`, `trend_score`, `projection_3h` (the last two planned) |
 | Roblox `votes` | `game_metrics` | `votes_observed_at` | `up`, `down` |
-| Steam `players` | `game_metrics` | `observed_at` | `players`, `growth_1h`, `growth_3h`, `growth_24h` |
+| Steam `players` | `game_metrics` | `observed_at` | `players`, `growth_1h`, `growth_3h`, `growth_24h`, `projection_3h` (planned) |
 | Roblox `meta` | `games` | `observed_at` | `name`, `genre_l1`, `genre_l2`, `description`, `created` |
 | Steam `meta` | `games` | `observed_at` | `name`, `genres`, `description` (from `short_description`), `released` |
 
@@ -88,8 +90,9 @@ If a newer observation already exists, the filter does not match, the upsert tri
   - growth references: `ts` in `[first observed_at - h - 20 min, last observed_at - h + 15 min]` for h = 1 h, 3 h, 24 h. The extra 5 minutes cover `observed_at` lying up to 5 minutes after `ts`.
 - The ranges of all games are merged (closed ranges; overlapping and touching ones become one) into one query `{platform, id: {$in: games}, $or: [merged ts ranges]}`. In normal operation that is a few ranges; one late event of one game adds only its own narrow ranges instead of stretching one min..max window over every game. Every range is read for every game of the query, which reads somewhat more than needed; the exact choice is made by the pure functions.
 - MongoDB history is merged with the micro-batch buckets through `latest_per_bucket` before `growths`, so a newer version of a bucket wins.
-- Trend score (Roblox, planned) uses the latest `expected_players` coefficients and the [cold start rule](../ml/README.md#expected-players-model-roblox-only) of that model.
-- `projection_3h` (planned) uses the latest `projection_3h` coefficients and is applied as described in [ml](../ml/README.md#3-h-projection-one-model-per-platform).
+- Trend score (Roblox, planned) and `projection_3h` (planned) follow the [metric definitions](../contracts/mongodb-collections.md#metric-definitions) and [model features](../contracts/mongodb-collections.md#model-features), using the shared feature and prediction code in [common](../common/README.md). They are computed with the other fields of the `game` / `players` group, so a newer observation recomputes them.
+- `projection_3h` references at 1 h, 2 h and 3 h come from the same history read as growth (an extra 2 h range per game).
+- Known limitation (`trailing_level`, `like_ratio` live): they use the hourly documents that exist when the bucket is scored; the latest hour or two are usually not aggregated yet by batch, so the live value lags the training value slightly.
 
 ### Micro-batch log
 
@@ -129,5 +132,4 @@ Commands: [RUNNING.md](../RUNNING.md#running-tests). `tests/speed/`, no network,
 
 ## Open questions
 
-- Trend score needs `genre_l1` and game age (from `created`) from [`games`](../contracts/mongodb-collections.md#games), but `games` is neither in Inputs nor listed as read by speed in the contract. Decide how speed gets them and update Inputs and the contract. Belongs to the planned trend score module. Owner B with D.
 - The [dashboard](../dashboard/README.md) ranks Roblox games by `trend_score`, which stays absent until the ml models exist. Fallback ranking until then, e.g. by `growth_1h`? Decision: owner D.

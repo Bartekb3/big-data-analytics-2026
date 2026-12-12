@@ -7,8 +7,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from gametrend.batch.hourly import (OUTPUT_COLUMNS, aggregate_frame, aggregate_game, frame_events, group_by_hour,
-                                    to_document, to_int)
+from gametrend.batch.hourly import (OUTPUT_COLUMNS, aggregate_frame, aggregate_game, frame_events, game_buckets,
+                                    group_by_hour, to_document, to_int)
 from gametrend.batch.hours import to_micros
 
 H = datetime(2026, 11, 6, 13, tzinfo=timezone.utc)
@@ -180,3 +180,15 @@ def test_to_document_drops_nulls():
 def test_group_by_hour():
     a, b = {"hour_ts": H, "id": 1}, {"hour_ts": t(14, 0), "id": 1}
     assert group_by_hour([a, b, {"hour_ts": H, "id": 2}]) == {H: [a, {"hour_ts": H, "id": 2}], t(14, 0): [b]}
+
+
+def test_game_buckets_keep_the_latest_observation_per_bucket_and_skip_votes():
+    events = [game(t(13, 1), 5, 100), game(t(13, 4), 7, 120), votes(t(13, 3), 1, 2), steam(t(13, 6), 9)]
+    buckets = game_buckets(events)
+    assert [(o.observed_at, o.players, o.visits) for o in buckets] == [(t(13, 4), 7, 120), (t(13, 6), 9, None)]
+    assert [o.bucket for o in buckets] == [t(13, 0), t(13, 5)]
+
+
+def test_hourly_players_is_the_last_game_bucket():
+    events = [game(t(13, 1), 5, 100), game(t(13, 58), 7, 120), game(t(13, 59), 4, 130)]
+    assert aggregate_game(events, [H])[0]["players"] == game_buckets(events)[-1].players == 4

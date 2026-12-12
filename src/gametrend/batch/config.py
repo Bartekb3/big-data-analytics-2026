@@ -17,6 +17,8 @@ DEFAULT_INTERVAL_S = 3600
 # Hours recomputed behind the latest hourly aggregate, for late events (architecture/batch/README.md)
 DEFAULT_RECOMPUTE_HOURS = 2
 DEFAULT_RETENTION_HOURS = int(GAME_METRICS_RETENTION / timedelta(hours=1))
+# Daily model retraining step (architecture/ml/README.md#training-runs): on unless ML_RETRAIN=off
+ML_RETRAIN_VALUES = {"on": True, "off": False}
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,7 @@ class Settings:
     interval_s: float = DEFAULT_INTERVAL_S
     recompute_hours: int = DEFAULT_RECOMPUTE_HOURS
     retention_hours: int = DEFAULT_RETENTION_HOURS
+    ml_retrain: bool = True
     database: str = DATABASE
 
     def __post_init__(self):
@@ -62,6 +65,13 @@ def _optional(env, name: str, default, convert=int):
     return convert(value) if value else default
 
 
+def _switch(value: str) -> bool:
+    try:
+        return ML_RETRAIN_VALUES[value.strip().lower()]
+    except KeyError:
+        raise ValueError(f"ML_RETRAIN must be one of {', '.join(ML_RETRAIN_VALUES)}, got {value!r}") from None
+
+
 def settings_from_env(env=None) -> Settings:
     env = os.environ if env is None else env
     return Settings(
@@ -73,4 +83,5 @@ def settings_from_env(env=None) -> Settings:
         interval_s=_optional(env, "BATCH_INTERVAL_S", DEFAULT_INTERVAL_S, float),
         recompute_hours=_optional(env, "BATCH_RECOMPUTE_HOURS", DEFAULT_RECOMPUTE_HOURS),
         retention_hours=_optional(env, "BATCH_RETENTION_HOURS", DEFAULT_RETENTION_HOURS),
+        ml_retrain=_optional(env, "ML_RETRAIN", True, _switch),
     )

@@ -18,12 +18,21 @@ spark = [
     "pyarrow>=12,<16",
     "pyspark==3.5.9",
 ]
+# archive dataset builder (gametrend.ml.build_dataset) and notebooks/eda.ipynb, on the host
+eda = [
+    "numpy>=1.24,<2",
+    "pandas>=2.2,<2.3",
+    "pyarrow>=12,<16",
+    "matplotlib>=3.8",
+    "jupyter>=1.0",
+]
 
 [dependency-groups]
 dev = [
     # same pandas/numpy as the Spark image, so host tests see the same behaviour
     "numpy>=1.24,<2",
     "pandas>=2.2,<2.3",
+    "pyarrow>=12,<16",  # ml dataset builder tests write Parquet
     "pytest>=8",
 ]
 

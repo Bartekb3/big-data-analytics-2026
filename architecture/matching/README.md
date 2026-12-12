@@ -12,7 +12,7 @@ Package C, see [owners](../README.md#owners).
 
 | module | status | notes |
 |---|---|---|
-| Roblox search + detail fetch | planned | |
+| Roblox search (mock API) | planned | |
 | title / description scoring | planned | |
 | `bv_matches` rebuild | planned | |
 | evaluation on a labelled sample | planned | |
@@ -20,8 +20,8 @@ Package C, see [owners](../README.md#owners).
 ## Inputs
 
 - [`tracked_games`](../contracts/mongodb-collections.md#tracked_games) - Steam games with `is_clone_candidate = true`.
-- [`games`](../contracts/mongodb-collections.md#games) - Steam `name`, `description` (`short_description`), `released`.
-- Roblox APIs (external): search (`omni-search`), `games.roblox.com/v1/games` for `description` and `created` of the hits.
+- [`games`](../contracts/mongodb-collections.md#games) - Steam `name`, `description` (`short_description`), `released` of the candidates; Roblox `description` and `created` of tracked search hits.
+- Roblox search (`omni-search`), served by the [mock API](../mockapi/README.md) from the collector archive; the real API is the same request with another base URL. No other API is called.
 
 ## Outputs
 
@@ -29,17 +29,36 @@ Package C, see [owners](../README.md#owners).
 
 ## Design / rules
 
-- For each Steam clone candidate, search its title in the Roblox search API and take the top 10-20 hits (about 40-80 queries/day).
-- `description` and `created` of the hits are fetched from `games.roblox.com/v1/games` (they are empty or missing in search results).
+### Data source: the mock API
+
+- Matching works on the recorded archive through the mock API, so no data is fetched again from Roblox or Steam.
+- The search query is the Steam `name` from `games`, unchanged. The mock answers only queries identical to a recorded one (any other query gets an empty result), and the collector searched exactly this title: on the archive, `name` equals the searched title for all 172 candidates with `appdetails` (checked 2026-12-12).
+- Coverage of the archive: 175 candidates, 146 of them searched (the other 29 became candidates after the last search run and get no hits), 40 hits per query, 3744 distinct Roblox games, 698 of them tracked.
+- Search window: every query was last recorded on 10 Nov 2026 between 09:03 and 09:06 UTC, and the archive ends on 11 Nov 2026 at about 17:00 UTC. A run gets the results of all searched candidates only when the mock's replay time is within this window (start the mock for the run with `REPLAY_A0` inside it); later the mock answers `503 end`.
+- A failed search call (any non-`200` answer, network error) aborts the run; the previous `bv_matches` stay unchanged.
+
+### Tracked and untracked hits
+
+- **Tracked hit**: a Roblox game present in `games` (polled by the producers). It has `description` and `created`; the hard rule applies: Roblox `created` must be after the Steam release date, otherwise the hit is dropped. Scored on title and description.
+- **Untracked hit**: not in `games`. The search result carries the name and the player count, but an empty description and no creation date, so it is scored on the title alone and the date rule cannot be applied. Untracked hits have more false positives (an older Roblox game with a similar title passes).
+
+### Scoring
+
 - Titles are normalised: emoji, bracketed tags such as `[UPD 3]` and punctuation removed, lower case. A short stopword list (`simulator`, `legends`, ...) reduces the weight of generic words.
-- Hard rule: Roblox `created` must be after the Steam release date.
 - `confidence = 0.5 * title_score + 0.5 * desc_score`.
   - `title_score`: fuzzy token-set ratio of the normalised titles (`rapidfuzz`, 0..1).
-  - `desc_score`: TF-IDF cosine similarity (`scikit-learn`, 0..1) between the Steam `short_description` and the Roblox `description`; vocabulary/IDF fitted on the descriptions of the current candidates and their search hits.
-  - If either description is empty, `confidence = title_score`.
+  - `desc_score`: TF-IDF cosine similarity (`scikit-learn`, 0..1) between the Steam `short_description` and the Roblox `description`; vocabulary/IDF fitted on the descriptions of the current candidates and their tracked hits.
+  - If either description is empty (always for untracked hits), `confidence = title_score` and `desc_score` is absent.
 - Pairs with `confidence` above one fixed threshold (configuration) are stored, together with `title_score` and `desc_score`.
-- After a successful run, matches that are no longer produced are deleted. If a Roblox or Steam API call fails, the run is aborted and the previous `bv_matches` stay unchanged.
-- Evaluation: the team labels about 100 candidate pairs and reports precision and sample count on the whole labelled sample (no tuning split); rejected candidates are inspected for missed matches.
+- After a successful run, matches that are no longer produced are deleted.
+
+### Schedule
+
+Once a day, scheduled by [batch](../batch/README.md#daily). On the archive only runs inside the search window above produce matches.
+
+### Evaluation
+
+The team labels about 100 candidate pairs and reports precision and sample count separately for tracked and untracked hits, on the whole labelled sample (no tuning split); rejected candidates are inspected for missed matches.
 
 ## Code map
 
@@ -51,9 +70,10 @@ Package C, see [owners](../README.md#owners).
 
 Commands: [RUNNING.md](../RUNNING.md#running-tests).
 
-Use `api_test/responses/roblox_search_response.json`, `roblox_games_response.json` and `steam_appdetails_response.json` as fixtures.
+Use `api_test/responses/roblox_search_response.json` and `steam_appdetails_response.json` as fixtures.
 
 ## Open questions
 
 - Value of the confidence threshold (after labelling). Owner C.
 - Where the labelled sample and evaluation results are stored. Owner C.
+- Until the [tracked set rebuild](../batch/README.md#tracked-set-rules) exists, `tracked_games` is empty, so the source of the candidate list for a run is open. Owner C.

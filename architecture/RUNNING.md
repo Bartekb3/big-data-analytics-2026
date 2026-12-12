@@ -12,6 +12,8 @@ How to set up, start and test the project **in its current state of implementati
 | speed | yes (in Docker, profile `spark`) | see [Running each area](#running-each-area) |
 | batch (sink, hourly aggregates, retention) | yes (in Docker, profile `spark`); tracked set not yet | see [Running each area](#running-each-area) |
 | mock API | yes | see [Running each area](#running-each-area) (no Docker image yet) |
+| ml archive dataset and EDA notebook | yes (on this computer) | see [Running each area](#running-each-area) |
+| ml bootstrap training | yes (in the Spark image); daily retraining runs inside batch, not yet tried on a replay | see [Running each area](#running-each-area) |
 | other areas | not yet | see the [index](README.md) |
 
 ## Prerequisites
@@ -24,7 +26,8 @@ How to set up, start and test the project **in its current state of implementati
 ## Setup
 
 ```
-uv sync                       # create .venv and install dependencies, with pandas for tests (without pyspark and pyarrow, which only the Spark image installs)
+uv sync                       # create .venv and install dependencies, with pandas and pyarrow for tests (without pyspark, which only the Spark image installs)
+uv sync --extra eda           # instead, for the ml archive dataset and the EDA notebook: adds matplotlib and jupyter
 cp .env.example .env          # local configuration (never commit .env)
 ```
 
@@ -62,7 +65,7 @@ docker compose --profile spark down -v              # stop and DELETE ALL data: 
 | `kafka` | `127.0.0.1:9094` from this computer, `kafka:9092` from other containers | the broker |
 | `kafka-init` | none | creates the topics, then exits; `Exited (0)` is its normal state |
 | `mongodb` | `mongodb://127.0.0.1:27017/?directConnection=true` from this computer (`MONGO_URI` in `.env.example`), `mongodb://mongodb:27017/?replicaSet=rs0` from other containers | MongoDB, replica set `rs0`, database `gametrend` |
-| `mongo-init` | none | initiates `rs0` and creates the indexes, then exits; `Exited (0)` is its normal state |
+| `mongo-init` | none | initiates `rs0`, creates the indexes and loads the bootstrap model, then exits; `Exited (0)` is its normal state |
 | `speed` | Spark UI `http://127.0.0.1:4040` | speed job (profile `spark`) |
 | `batch` | Spark UI `http://127.0.0.1:4041` | batch jobs (profile `spark`) |
 
@@ -73,12 +76,15 @@ docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server loca
 docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic steam.players
 ```
 
-Check MongoDB: the first command prints `PRIMARY`; the log of `mongo-init` lists the indexes of every collection, to compare with the [contract](contracts/mongodb-collections.md).
+Check MongoDB: the first command prints `PRIMARY`; the log of `mongo-init` lists the indexes of every collection, to compare with the [contract](contracts/mongodb-collections.md), and ends with `bootstrap model loaded: 3 model_coeffs, 2 model_health` (or `no /models/bootstrap.json` when the file does not exist yet); the last command lists the loaded models.
 
 ```
 docker compose exec mongodb mongosh --quiet --eval "rs.status().members[0].stateStr"
 docker compose logs mongo-init
+docker compose exec mongodb mongosh gametrend --quiet --eval "db.model_coeffs.find({}, {model:1, platform:1, source:1, trained_at:1, r2:1, rmse:1, n_eval:1}).toArray()"
 ```
+
+`mongo-init` runs again on `up -d` only when its container changes. To load a new `infra/models/bootstrap.json` into a running stack: `docker compose up -d --force-recreate mongo-init`, then `docker compose wait mongo-init`.
 
 ### Spark
 
@@ -110,8 +116,11 @@ docker run --rm -v gametrend_master-data:/data/master:ro -v "${PWD}/export:/out"
 | ingestion | TBD | Kafka, MongoDB (`tracked_games`) |
 | speed | `docker compose --profile spark up -d speed`, log: `docker compose logs -f speed` | Kafka, MongoDB, Spark image; events in Kafka (ingestion) |
 | batch | `docker compose --profile spark up -d batch`, log: `docker compose logs -f batch` | Kafka, MongoDB, Spark image, `/data/master` volume; events in Kafka (ingestion) |
-| matching | TBD | MongoDB, network (Roblox search API) |
-| ml | TBD | MongoDB, Spark |
+| matching | TBD | MongoDB, mock API (Roblox search) |
+| ml archive dataset | `uv run --extra eda python -m gametrend.ml.build_dataset` (options `--raw`, default `gametrend-data/raw`; `--out`, default `gametrend-data/derived`; `--window-hours`, default 6) | a collector archive |
+| EDA notebook | `uv run --extra eda jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=600 notebooks/eda.ipynb` | the ml archive dataset |
+| ml bootstrap training | `docker compose run --rm --no-deps -v "${PWD}/gametrend-data/derived:/app/gametrend-data/derived:ro" -v "${PWD}/infra/models:/app/infra/models" batch python -m gametrend.ml.bootstrap` (options `--data`, default `gametrend-data/derived`; `--out`, default `infra/models/bootstrap.json`) | Spark image, the ml archive dataset |
+| ml daily retraining | a step of `batch` (see below) | batch running, at least 3 complete days in `game_metrics_hourly` |
 | dashboard | TBD | MongoDB |
 | demo | TBD | TBD |
 | mockapi | `uv run python -m gametrend.mockapi serve --data-dir <collector data dir>` | a collector archive |
@@ -119,12 +128,19 @@ docker run --rm -v gametrend_master-data:/data/master:ro -v "${PWD}/export:/out"
 
 speed: one log line per micro-batch ([speed § Micro-batch log](speed/README.md#micro-batch-log)). Optional variable `SPEED_MAX_OFFSETS_PER_TRIGGER` (set under `speed` in `docker-compose.yml`; default in [speed](speed/README.md#reading-kafka)). To process Kafka again from the start, remove the speed container and its checkpoint: `docker compose --profile spark rm -sf speed`, then `docker volume rm gametrend_speed-checkpoint` (a stopped container still holds the volume); the guarded upserts keep the existing MongoDB data correct.
 
-batch: one cycle every `BATCH_INTERVAL_S` seconds (sink, then hourly aggregates and the retention sweep), two log lines per cycle (`sink: ...`, `hourly: ...`); a failing step logs an ERROR in every cycle with how long it has been failing ([batch § Batch cycle](batch/README.md#batch-cycle)). Set in `.env` (Compose reads it for this service; restart with `docker compose --profile spark up -d batch` after a change):
+batch: one cycle every `BATCH_INTERVAL_S` seconds (sink, then hourly aggregates and the retention sweep, then the model retraining check), three log lines per cycle (`sink: ...`, `hourly: ...`, `retrain: ...`; two with `ML_RETRAIN=off`); a failing step logs an ERROR in every cycle with how long it has been failing ([batch § Batch cycle](batch/README.md#batch-cycle)). Set in `.env` (Compose reads it for this service; restart with `docker compose --profile spark up -d batch` after a change):
 
 - `BATCH_INTERVAL_S` (default 3600): for an accelerated replay about 3600 / `REPLAY_SPEED`, e.g. 60 at speed 60;
-- `BATCH_RETENTION_HOURS` (default 336 = 14 days): e.g. 48 for the demo; below 25 the service refuses to start.
+- `BATCH_RETENTION_HOURS` (default 336 = 14 days): e.g. 48 for the demo; below 25 the service refuses to start;
+- `ML_RETRAIN` (default `on`): `off` skips the daily model retraining step.
 
 `BATCH_MAX_OFFSETS_PER_TRIGGER` and `BATCH_RECOMPUTE_HOURS` keep their defaults ([batch](batch/README.md)); to change them, add them under `batch` in `docker-compose.yml`. To recompute every hourly aggregate from Parquet: `docker compose exec mongodb mongosh gametrend --quiet --eval "db.game_metrics_hourly.deleteMany({})"`; the next cycle starts again from the earliest event. To archive Kafka again from the start, remove the batch container and its checkpoint: `docker compose --profile spark rm -sf batch`, then `docker volume rm gametrend_archive-checkpoint`; the master dataset then holds copies, which readers drop ([parquet-master § Duplicates](contracts/parquet-master.md#duplicates)).
+
+ml bootstrap training: works in bash and PowerShell; logs one quality line per model and platform (`r2(log)`, `rmse`, the three MAE), then `written infra/models/bootstrap.json`. Any check that fails (no manifest, an incomplete day, a model that cannot be fitted) is an `ERROR` and keeps the old file. Commit the new file, then load it as in [Infrastructure](#infrastructure). Days and thresholds: `src/gametrend/ml/config.py`, rules in [ml § Training runs](ml/README.md#training-runs).
+
+ml daily retraining: a step of every batch cycle, one log line `retrain: E=... trained ... / waiting ... / up to date`; a model that cannot be trained yet logs one `WARNING` per evaluation day. Switch it off with `ML_RETRAIN=off` in `.env` (e.g. for the demo), then `docker compose --profile spark up -d batch`.
+
+ml archive dataset: one log line per UTC day of the archive, then the totals; the manifest and the files are described in [ml § Archive dataset](ml/README.md#archive-dataset). Run it again only when the archive or the builder changes. EDA notebook: reads only that directory and refuses it without `manifest.json`; it overwrites the figures in `docs/M3/figures/` (PDF, plus `stats.tex`); commit it with its outputs.
 
 `serve` options (each also an environment variable, see `.env.example`): `--port` (8080), `--a0` (replay start, default the archive start), `--start` (wall-clock instant of `--a0`, default now; pass the same pair to continue after a restart), `--speed` (1), `--errors replay|off`, `--inject <p>`. `check` without `--data-dir` only measures gaps and leads; with it, it also compares every answer with the archive. Behaviour: [mockapi](mockapi/README.md#using-the-mock-from-a-producer).
 
@@ -144,7 +160,7 @@ uv run pytest -m "not spark"           # skip tests that start a local SparkSess
 docker compose run --rm --no-deps speed pytest -m spark
 ```
 
-The `batch` service has the same image and mounts, so `docker compose run --rm --no-deps batch pytest -m spark tests/batch` runs only the batch tests.
+The `batch` service has the same image and mounts, so `docker compose run --rm --no-deps batch pytest -m spark tests/batch` runs only the batch tests (likewise `tests/ml` for the ml training tests).
 
 
 ## Troubleshooting

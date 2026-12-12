@@ -1,4 +1,5 @@
-"""The batch cycle: sink -> "now" -> hourly aggregates -> retention sweep, then a pause.
+"""The batch cycle: sink -> "now" -> hourly aggregates -> retention sweep -> daily model retraining (when
+its trigger fires and ML_RETRAIN is not off), then a pause.
 
 Failure policy (architecture/batch/README.md):
 - the sink is isolated: if the aggregates fail, the sink still archives on the next cycle (Kafka keeps
@@ -98,10 +99,12 @@ class SparkDead(Exception):
 
 
 def run_cycle(sink, hourly, sink_streak: FailureStreak, hourly_streak: FailureStreak, clock, spark_alive,
-              logger=log) -> None:
+              logger=log, extra=()) -> None:
     """One cycle. `sink()` and `hourly()` return objects with `format()`; `clock()` gives the wall time
-    for the failure log; `spark_alive()` is checked after a failure. Raises SparkDead to end the process."""
-    for streak, step in ((sink_streak, sink), (hourly_streak, hourly)):
+    for the failure log; `spark_alive()` is checked after a failure. `extra`: further (streak, step) pairs
+    run after them with the same failure policy (the daily model retraining). Raises SparkDead to end the
+    process."""
+    for streak, step in ((sink_streak, sink), (hourly_streak, hourly), *extra):
         try:
             report = step()
         except Exception:

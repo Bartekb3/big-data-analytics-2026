@@ -1,0 +1,214 @@
+import math
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from gametrend.common.features import EXPECTED_PLAYERS, PROJECTION_3H, expected_players_names, projection_names
+from gametrend.ml.training import (PAIRS, FitFailed, Row, Skipped, TrainingData, complete_days, constant_columns, day_end,
+                                   evaluate_expected, evaluate_projection, evaluation_day, expected_rows, fit_coeffs,
+                                   genre_levels, histories, missing_hours, projection_rows, read_ranges,
+                                   retrain_days, train_run, vectorize)
+
+from .training_helpers import E, TRAIN_DAYS, dataset, numpy_fit, utc
+
+H = timedelta(hours=1)
+
+
+def hours_of(d: int, n: int, start: int = 0) -> set[datetime]:
+    return {utc(d, start + i) for i in range(n)}
+
+
+# --- days and ranges -------------------------------------------------------------------------------------
+
+def test_complete_day_threshold():
+    hours = hours_of(9, 20) | hours_of(10, 19)
+    assert complete_days(hours, 20) == {date(2026, 11, 9)}
+
+
+def test_missing_hours():
+    assert missing_hours({utc(11, 0), utc(11, 2)}, utc(11, 0), 3 * H) == [utc(11, 1)]
+    assert missing_hours(hours_of(11, 3), utc(11, 0), 3 * H) == []
+
+
+@pytest.mark.parametrize("available_end, e", [
+    (utc(11, 3), date(2026, 11, 10)),   # closed hours up to the end of E + 3 h
+    (utc(11, 2), date(2026, 11, 9)),    # one hour short: the previous day
+    (utc(11, 0), date(2026, 11, 9)),    # just entered a new day: not yet
+    (utc(11, 23), date(2026, 11, 10)),
+])
+def test_evaluation_day_needs_three_hours_after_it(available_end, e):
+    assert evaluation_day(available_end) == e
+
+
+def test_retrain_days_window():
+    e = date(2026, 11, 10)
+    complete = {date(2026, 11, d) for d in (3, 4, 6, 8, 9, 10)}
+    assert retrain_days(e, complete) == [date(2026, 11, d) for d in (4, 6, 8, 9)]  # 3 Nov: 7 days before
+    assert retrain_days(e, {date(2026, 11, 9), e}) is None                       # only 1 training day
+    assert retrain_days(e, {date(2026, 11, 8), date(2026, 11, 9)}) == [date(2026, 11, 8), date(2026, 11, 9)]
+
+
+def test_read_ranges_boundaries():
+    r = read_ranges(date(2026, 11, 6), date(2026, 11, 10))
+    assert r.hourly_from == utc(6, 0) - timedelta(days=7, hours=3)
+    assert r.hourly_to == utc(11, 3)
+    assert r.buckets_from == utc(9, 2, 45)     # start of E - 21 h - 15 min
+    assert r.buckets_to == utc(11, 3, 15)      # end of E + 3 h + 15 min
+
+
+# --- rows ------------------------------------------------------------------------------------------------
+
+def _rows(points, platform="roblox"):
+    return [{"platform": platform, "id": gid, "hour_ts": ts, "players": p} for gid, ts, p in points]
+
+
+def test_expected_rows_leave_out_cold_start_and_games_without_created():
+    pts = [(1, utc(8, 0) + i * H, 10) for i in range(30)] + [(2, utc(8, 0) + i * H, 10) for i in range(30)]
+    hists = histories(_rows(pts), "roblox")
+    games = {("roblox", 1): {"genre_l1": "RPG", "created": utc(1, 0)}, ("roblox", 2): {"created": None}}
+    rows = expected_rows(hists, games, {date(2026, 11, 9)}, ["RPG"])
+    assert {r.gid for r in rows} == {1}
+    assert [r.ts for r in rows] == [utc(9, 0) + i * H for i in range(6)]  # 24 earlier hours from 9 Nov 00:00 on
+    assert rows[0].label == pytest.approx(math.log1p(10)) and rows[0].players == 10
+
+
+def test_genre_levels_come_from_rows_after_the_filters():
+    pts = [(1, utc(8, 0) + i * H, 10) for i in range(30)] + [(2, utc(9, 0) + i * H, 10) for i in range(5)]
+    hists = histories(_rows(pts), "roblox")
+    games = {("roblox", 1): {"genre_l1": "RPG", "created": utc(1, 0)},
+             ("roblox", 2): {"genre_l1": "Horror", "created": utc(1, 0)},  # every row a cold start
+             ("roblox", 3): {"genre_l1": "Sim", "created": utc(1, 0)}}     # no rows at all
+    assert genre_levels(hists, games, {date(2026, 11, 9)}) == ["RPG"]
+
+
+def test_projection_rows_need_the_target_and_two_references():
+    pts = [(5, utc(9, h), 100 + h) for h in (0, 1, 3, 4, 5, 6, 7)]
+    rows = projection_rows(histories(_rows(pts, "steam"), "steam"), {date(2026, 11, 9)})
+    # 03: refs 02 missing, 01, 00 -> 2 refs, target 06 ok; 04: refs 03, 01 (02 missing) -> ok, target 07
+    # 00, 01: fewer than 2 refs; 05+: no target
+    assert [r.ts for r in rows] == [utc(9, 3), utc(9, 4)]
+    assert rows[0].label == pytest.approx(math.log1p(106))
+
+
+# --- fit -------------------------------------------------------------------------------------------------
+
+def _row(features, label=1.0):
+    return Row(1, utc(9, 0), features, label, 1)
+
+
+def test_vectorize_fills_absent_one_hot_and_rejects_unknown_features():
+    X, y = vectorize([_row({"a": 2.0}), _row({"b": 1.0}, 3.0)], ["a", "b"])
+    assert X == [[2.0, 0.0], [0.0, 1.0]] and y == [1.0, 3.0]
+    with pytest.raises(ValueError):
+        vectorize([_row({"c": 1.0})], ["a"])
+
+
+def test_constant_columns():
+    assert constant_columns([[1, 0, 5], [2, 0, 5]], ["a", "b", "c"]) == ["b", "c"]
+
+
+def test_fit_skips_too_few_rows_constant_columns_failures_and_non_finite():
+    rows = [_row({"a": float(i)}, float(i)) for i in range(5)]
+    with pytest.raises(Skipped, match="5 training rows"):
+        fit_coeffs(rows, ["a"], numpy_fit, 6)
+    with pytest.raises(Skipped, match="constant"):
+        fit_coeffs(rows, ["a", "b"], numpy_fit, 1)
+
+    def singular(X, y):
+        raise FitFailed("singular matrix")
+
+    with pytest.raises(Skipped, match="singular matrix"):
+        fit_coeffs(rows, ["a"], singular, 1)
+    with pytest.raises(Skipped, match="non-finite"):
+        fit_coeffs(rows, ["a"], lambda X, y: ([float("nan")], 0.0), 1)
+    assert fit_coeffs(rows, ["a"], numpy_fit, 1) == pytest.approx({"a": 1.0, "intercept": 0.0}, abs=1e-9)
+
+
+def test_other_fit_errors_propagate():
+    """Spark or Py4J down is not a property of the data: the run fails instead of skipping the pair."""
+    rows = [_row({"a": float(i)}, float(i)) for i in range(5)]
+
+    def spark_down(X, y):
+        raise RuntimeError("Py4JError: An error occurred while calling readRDDFromFile")
+
+    with pytest.raises(RuntimeError, match="Py4JError"):
+        fit_coeffs(rows, ["a"], spark_down, 1)
+
+
+# --- evaluation ------------------------------------------------------------------------------------------
+
+def test_expected_evaluation_r2_on_log_scale_and_rmse_in_players():
+    coeffs = {"intercept": 0.0, "x": 1.0}
+    rows = [Row(1, utc(10, 0), {"x": math.log1p(9)}, math.log1p(9), 9),      # exact
+            Row(2, utc(10, 0), {"x": math.log1p(99)}, math.log1p(103), 103)]  # predicts 99, actual 103
+    out = evaluate_expected(coeffs, rows)
+    assert out["n_eval"] == 2
+    assert out["rmse"] == pytest.approx(math.sqrt((0 + 4 ** 2) / 2))
+    mean = (math.log1p(9) + math.log1p(103)) / 2
+    ss_tot = (math.log1p(9) - mean) ** 2 + (math.log1p(103) - mean) ** 2
+    assert out["r2"] == pytest.approx(1 - (math.log1p(103) - math.log1p(99)) ** 2 / ss_tot)
+    assert evaluate_expected(coeffs, []) == {}
+    assert "r2" not in evaluate_expected(coeffs, rows[:1])  # one row: targets do not vary
+
+
+def _bucket(gid, ts, players):
+    return {"platform": "steam", "id": gid, "ts": ts, "observed_at": ts + timedelta(seconds=30), "players": players}
+
+
+def test_projection_evaluation_scores_only_targets_with_both_baselines():
+    coeffs = {"intercept": math.log1p(50), "level": 0.0, "slope": 0.0}  # always projects 50
+    e = date(2026, 11, 10)
+    b = [_bucket(1, utc(10, 9), 40), _bucket(1, utc(10, 10), 42), _bucket(1, utc(10, 11), 44),
+         _bucket(1, utc(10, 12), 46),                      # scored: refs 11, 10, 09
+         _bucket(1, utc(10, 15), 60),                      # its target
+         _bucket(1, utc(9, 15), 30),                       # its "same time yesterday"
+         _bucket(1, utc(10, 13), 47),                      # target 16 missing: not scored
+         _bucket(1, utc(9, 12), 5),                        # outside E
+         _bucket(2, utc(10, 12), 10)]                      # no references: not scored
+    out = evaluate_projection(coeffs, b, "steam", e)
+    assert out["n"] == 1
+    assert out["mae_model"] == pytest.approx(10.0)    # |50 - 60|
+    assert out["mae_now"] == pytest.approx(14.0)      # |46 - 60|
+    assert out["mae_yesterday"] == pytest.approx(30.0)
+    assert evaluate_projection(coeffs, b, "roblox", e) is None
+
+
+# --- run -------------------------------------------------------------------------------------------------
+
+def _data(**kw):
+    hourly, buckets, games = dataset(**kw)
+    from gametrend.ml.sources import games_index
+    return TrainingData(hourly, buckets, games_index(games))
+
+
+def test_train_run_documents():
+    result = train_run(_data(), E, {"roblox": TRAIN_DAYS, "steam": TRAIN_DAYS}, "bootstrap", numpy_fit)
+    assert result.skipped == []
+    assert [(r.model, r.platform) for r in result.results] == list(PAIRS)
+    ep = result.results[0].coeffs
+    assert ep["preprocessing"]["genre_levels"] == ["Action", "Obby", "RPG", "Sim"]
+    assert ep["preprocessing"]["features"] == expected_players_names(["Action", "Obby", "RPG", "Sim"])
+    assert set(ep["coeffs"]) == set(ep["preprocessing"]["features"]) | {"intercept"}
+    assert ep["trained_at"] == day_end(E) == datetime(2026, 11, 11, tzinfo=timezone.utc)
+    assert (ep["train_from"], ep["train_to"]) == (utc(6, 0), utc(9, 0))
+    assert ep["source"] == "bootstrap" and ep["n_eval"] > 0 and "r2" in ep and "rmse" in ep
+    assert result.results[0].health is None
+    for r in result.results[1:]:
+        assert r.coeffs["preprocessing"] == {"features": projection_names()}
+        assert "r2" not in r.coeffs
+        h = r.health
+        assert (h["platform"], h["source"], h["evaluated_at"]) == (r.platform, "bootstrap", day_end(E))
+        assert h["n"] > 0 and h["mae_model"] >= 0
+
+
+def test_a_pair_that_cannot_be_fitted_does_not_stop_the_others():
+    result = train_run(_data(), E, {"roblox": TRAIN_DAYS, "steam": TRAIN_DAYS}, "retrain", numpy_fit, min_rows=750)
+    # 8 Roblox games: expected players 8 * (19 + 72) = 728 rows (cold start before 6 Nov 05:00), projection
+    # 8 * 96 = 768; 6 Steam games: 6 * 96 = 576
+    assert [(m, p) for m, p, _ in result.skipped] == [(EXPECTED_PLAYERS, "roblox"), (PROJECTION_3H, "steam")]
+    assert [(r.model, r.platform) for r in result.results] == [(PROJECTION_3H, "roblox")]
+
+
+def test_train_run_rejects_training_days_not_before_e():
+    with pytest.raises(ValueError):
+        train_run(_data(), E, {"roblox": [*TRAIN_DAYS, E]}, "retrain", numpy_fit, pairs=[(PROJECTION_3H, "roblox")])

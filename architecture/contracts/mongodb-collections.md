@@ -7,12 +7,12 @@ Database `gametrend` (deployment: see [infra](../infra/README.md#design--rules))
 | collection | writer | readers | retention |
 |---|---|---|---|
 | [`game_metrics`](#game_metrics) | speed (insert/update), batch (retention delete) | speed (history for growth and projection), batch (tracked-set ranking), dashboard, common history reads, ml (projection evaluation) | 14 days |
-| [`game_metrics_hourly`](#game_metrics_hourly) | batch | ml, dashboard, common history reads | whole project |
-| [`games`](#games) | speed (from `meta` events) | matching, ml, dashboard | whole project |
+| [`game_metrics_hourly`](#game_metrics_hourly) | batch | ml, speed (trend score features), dashboard, common history reads | whole project |
+| [`games`](#games) | speed (from `meta` events) | speed (trend score features), matching, ml, dashboard | whole project |
 | [`tracked_games`](#tracked_games) | batch (daily rebuild) | ingestion, matching | rebuilt daily |
 | [`bv_matches`](#bv_matches) | matching (daily rebuild) | batch (tracked set), dashboard | whole project |
-| [`model_coeffs`](#model_coeffs) | ml (hourly) | speed, dashboard (model quality) | whole project |
-| [`model_health`](#model_health) | ml (hourly) | dashboard | whole project |
+| [`model_coeffs`](#model_coeffs) | ml (daily retraining in batch); infra `mongo-init` (bootstrap model from the repository) | speed, dashboard (model quality) | whole project |
+| [`model_health`](#model_health) | ml (daily retraining in batch); infra `mongo-init` (bootstrap evaluation from the repository) | dashboard | whole project |
 | [`ingest_stats`](#ingest_stats) | ingestion | dashboard (health page) | TBD |
 
 ## `game_metrics`
@@ -33,8 +33,8 @@ Database `gametrend` (deployment: see [infra](../infra/README.md#design--rules))
 | `updated` | Date | last developer update of the game (Roblox) |
 | `up`, `down` | Long | cumulative votes (Roblox) |
 | `growth_1h`, `growth_3h`, `growth_24h` | double | percentage growth, see [metric definitions](#metric-definitions) |
-| `trend_score` | double | Roblox only, see [metric definitions](#metric-definitions) |
-| `projection_3h` | double | players expected at `ts + 3h`; absent when the game has less than 24 h of history |
+| `trend_score` | double | Roblox only, see [metric definitions](#metric-definitions) (including when it is absent) |
+| `projection_3h` | double | players expected at `ts + 3h`, see [metric definitions](#metric-definitions) (including when it is absent) |
 
 Steam documents carry only `players` (plus keys, `observed_at`, growth and `projection_3h`). A document can exist without `players` (votes arrived first); readers must handle that.
 
@@ -115,36 +115,41 @@ db.bv_matches.createIndex({ roblox_id: 1 })           // Roblox details -> its S
 
 ## `model_coeffs`
 
-Model coefficients and preprocessing. Speed reads the latest document per `model` and `platform`.
+Model coefficients and preprocessing.
+
+**Model selection** (speed, dashboard): per `model` and `platform`, the `retrain` document with the latest `trained_at`; if there is none, the `bootstrap` document. A bootstrap model is trained on days that a replay passes again, so its `trained_at` can be later than that of the retrained models; `source` therefore decides before `trained_at`.
 
 | field | type | meaning |
 |---|---|---|
 | `model` | string | `'expected_players'` / `'projection_3h'` |
 | `platform` | string | `'roblox'` / `'steam'` |
-| `trained_at` | Date | training time |
-| `coeffs` | object | `{ <feature>: <coefficient>, intercept }` |
-| `preprocessing` | object | everything needed to build features, e.g. `{ genre_levels: [...] }` |
-| `r2`, `rmse` | double | `expected_players` evaluation; absent before enough history exists |
+| `source` | string | `'bootstrap'` (shipped in the repository, loaded at startup) / `'retrain'` (daily retraining) |
+| `trained_at` | Date | end of the evaluation day of the training run (event time, not the wall clock) |
+| `coeffs` | object | `{ <feature>: <coefficient>, intercept: <double> }`, feature names in [Model features](#model-features) |
+| `preprocessing` | object | `{ features: [<feature>, ...], genre_levels: [<genre_l1>, ...] }`: the features the model was trained with, and (`expected_players` only) the genre levels seen in the training rows |
+| `train_from`, `train_to` | Date | first and last training day (00:00 UTC) |
+| `r2`, `rmse`, `n_eval` | double, double, int | `expected_players` evaluation on the evaluation day: `r2` on the log1p scale (the scale of the fit), `rmse` in players (prediction converted with `max(0, exp(prediction) - 1)`), number of scored rows; all absent when the evaluation day has no scorable rows, `r2` also absent when the scored targets do not vary |
 
 ```js
-db.model_coeffs.createIndex({ model: 1, platform: 1, trained_at: -1 }, { unique: true })
+db.model_coeffs.createIndex({ model: 1, platform: 1, source: 1, trained_at: -1 }, { unique: true })
 ```
 
 ## `model_health`
 
-Hourly evaluation of the +3 h projection.
+Evaluation of the +3 h projection on the evaluation day of a training run, one document per platform and run.
 
 | field | type | meaning |
 |---|---|---|
 | `platform` | string | |
-| `evaluated_at` | Date | evaluation time |
+| `source` | string | as in [`model_coeffs`](#model_coeffs) |
+| `evaluated_at` | Date | end of the evaluation day (event time); equals `trained_at` of the run |
 | `mae_model` | double | MAE in players of `projection_3h` |
 | `mae_now` | double | MAE of the "same as now" baseline |
 | `mae_yesterday` | double | MAE of the "same time yesterday" baseline |
 | `n` | int | number of scored targets |
 
 ```js
-db.model_health.createIndex({ platform: 1, evaluated_at: -1 }, { unique: true })
+db.model_health.createIndex({ platform: 1, source: 1, evaluated_at: -1 }, { unique: true })
 ```
 
 ## `ingest_stats`
@@ -171,6 +176,24 @@ Semantics of derived fields. Speed and batch must compute them identically (shar
 - **Growth** (`growth_1h`, `growth_3h`, `growth_24h`): `(current - reference) / reference * 100`, where the reference is the observation with `players` whose `observed_at` is nearest to the current `observed_at` minus 1 h / 3 h / 24 h, at most 15 minutes away (the boundary included; a tie goes to the earlier observation). Absent when the reference is zero or either observation is missing. A latest player count of zero is valid (-100).
 - **`new_visits`**: nonnegative difference between the `visits` of a bucket and of its predecessor, the nearest earlier bucket with `visits`. Absent when the counter decreased (a reset), when there is no predecessor, or when the predecessor is more than 1 hour older on `observed_at` (exactly 1 hour still counts). Never negative, never a sum of cumulative counters. A delta belongs to the hour of its (later) bucket.
 - **Known limitation (`new_visits` live):** speed computes deltas in arrival order. A bucket that arrives after a later bucket of the same game (replay, restart; events of one game share a Kafka partition, so this does not happen in normal operation) makes the live value too high, and observations with equal `observed_at` are resolved by arrival order in speed. The hourly value from batch is authoritative.
-- **Trend score** (Roblox): `actual_players / max(1, exp(predicted_log1p_players) - 1)`, with the prediction from the `expected_players` model. Above/below 1 means above/below expected activity, not rising/falling; growth gives direction. Steam games have no trend score.
-- **Projection**: `projection_3h` of the latest 5-minute document.
+- **Model prediction**: `intercept + sum(coeffs[f] * x[f])` over the features of the document, with the `model_coeffs` document of the model and platform chosen by the [model selection rule](#model_coeffs). A feature without a coefficient contributes 0 (reference levels, a genre unseen in training). Features: [Model features](#model-features).
+- **Trend score** (Roblox): `players / max(1, exp(prediction) - 1)`, with the `expected_players` model. Above/below 1 means above/below expected activity, not rising/falling; growth gives direction. Steam games have no trend score. Absent when: there is no `expected_players` model; the document has no `players`; `games` has no `created` for the game; or the game has fewer than 24 `game_metrics_hourly` documents with `players` in the 7 days before the document's hour (cold start).
+- **Projection** (`projection_3h`, both platforms): `max(0, exp(prediction) - 1)`, with the `projection_3h` model of the platform. Absent when: there is no model for the platform; the document has no `players`; or fewer than 2 of the 3 level references (1 h, 2 h, 3 h before) exist. The dashboard shows `projection_3h` of the latest 5-minute document.
 - **Saturation**: the number of matched Roblox games of a Steam game and their total latest players (see [dashboard](../dashboard/README.md#matched-games)).
+
+### Model features
+
+Feature names used in `model_coeffs.coeffs` and `preprocessing.features`, and how they are computed for a 5-minute document at `ts` with `players` (speed, ml evaluation) or for an hourly document at `hour_ts` (ml training, with `hour_ts` in place of `ts` and the hourly `players`). `log1p(x) = ln(1 + x)`. One-hot features are 1 for the matching level and 0 otherwise; the first level of each group is the reference and has no feature.
+
+| model | feature | value |
+|---|---|---|
+| `expected_players` | `hour_1` .. `hour_23` | UTC hour of `ts` |
+| | `genre_<genre_l1>` | for each level in `preprocessing.genre_levels`; a game without `genre_l1` has all zeros |
+| | `age_days` | `(ts - created)` in days (double), from [`games`](#games) |
+| | `trailing_level` | mean of `log1p(players)` of the game's `game_metrics_hourly` documents with `players` and `hour_ts` in `[hour(ts) - 7 d, hour(ts))` |
+| | `like_ratio` | `up / (up + down)` of the latest `game_metrics_hourly` document in the same window that has `up` and `down` with `up + down > 0`; 0.5 when there is none |
+| `projection_3h` | `level` | `log1p(players)` of the document |
+| | `slope` | least-squares slope, per hour, of `log1p(players)` over the points at offsets 0, -1, -2, -3 h that exist; the point at -k h is the observation with `players` whose time is nearest to `ts - k h`, at most 15 minutes away (the growth reference rule); 5-minute documents for speed, hourly documents (exact hours) for training |
+| | `target_hour_1` .. `target_hour_23` | UTC hour of `ts + 3 h` |
+
+Training targets: `expected_players` - `log1p(players)` of the row; `projection_3h` - `log1p(players)` at `ts + 3 h` (training: the hourly document of `hour_ts + 3 h`).

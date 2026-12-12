@@ -15,6 +15,7 @@ Package A, see [owners](../README.md#owners).
 | `docker-compose.yml` | in-progress | Kafka, MongoDB and the Spark services `speed` and `batch` |
 | Kafka (topics, retention) | in-progress | |
 | MongoDB replica set + indexes | implemented | |
+| bootstrap model load in `mongo-init` | implemented | |
 | Spark (shared image, local mode) | implemented | |
 | volumes (`/data/master`, checkpoints) | implemented | |
 | `.env.example` / configuration | implemented | |
@@ -39,14 +40,16 @@ Running services that implement the storage side of the contracts:
 - `kafka-init` runs on every `up -d`, not on `restart`. It keeps existing topics and their data, applies the contract's settings to them, and fails if a topic has a different partition count, which Kafka cannot lower.
 - A service that needs the topics uses `depends_on` on `kafka-init` with `service_completed_successfully`: Compose then starts it after `kafka-init` and not at all if `kafka-init` fails. `service_healthy` on `kafka` is not enough.
 - Nothing restarts a stopped service: there is no restart policy. Exceptions: `speed` and `batch` have `restart: on-failure:5`. `speed` fails fast on any MongoDB error and resumes from its checkpoint, so a short MongoDB outage during a long run or the demo heals itself instead of leaving the dashboard stale. Each attempt waits for pymongo's server selection timeout (30 s) plus the Spark start, so 5 attempts cover a few minutes; 5 failures in a row point to a real bug and show as `exited` in `docker compose ps`. `batch` logs failing steps and keeps cycling; it exits only when its SparkSession is unusable ([batch § Batch cycle](../batch/README.md#batch-cycle)).
-- `batch` takes `BATCH_INTERVAL_S` and `BATCH_RETENTION_HOURS` from `.env` (Compose variable substitution, defaults in `docker-compose.yml`), so the demo can shorten them without editing the compose file.
+- `batch` takes `BATCH_INTERVAL_S`, `BATCH_RETENTION_HOURS` and `ML_RETRAIN` from `.env` (Compose variable substitution, defaults in `docker-compose.yml`), so the demo can shorten them without editing the compose file.
 - Kafka and MongoDB listen on localhost only and have no authentication.
 
 ### MongoDB
 
 - MongoDB 7 runs as a single-node replica set `rs0` (required for multi-document transactions: batch writes each hour of `game_metrics_hourly` in one transaction, see [batch](../batch/README.md#hourly-aggregates)). The member is named `mongodb:27017`: containers connect with `replicaSet=rs0`, processes on this computer with `directConnection=true`, because that name does not resolve there. The addresses are in `docker-compose.yml` (containers) and `.env.example` (`MONGO_URI`, this computer).
 - Data and the replica set configuration live in the named volume `gametrend_mongo-data`.
-- The `mongodb` healthcheck only checks that `mongod` answers. `mongo-init` waits for it, initiates `rs0` if it is not initiated yet, waits for PRIMARY (max 60 s), creates every index exactly as listed in the [MongoDB contract](../contracts/mongodb-collections.md), then exits. Applications create no indexes.
+- The `mongodb` healthcheck only checks that `mongod` answers. `mongo-init` waits for it, initiates `rs0` if it is not initiated yet, waits for PRIMARY (max 60 s), creates every index exactly as listed in the [MongoDB contract](../contracts/mongodb-collections.md), loads the bootstrap model, then exits. Applications create no indexes.
+- Indexes of `model_coeffs` / `model_health` from before `source` was part of their keys are dropped by name before the contract's indexes are created (on a volume created earlier they would make a bootstrap and a retrained model with the same `trained_at` collide).
+- Bootstrap model: `infra/models/bootstrap.json` (canonical Extended JSON, written by [ml](../ml/README.md#training-runs)), mounted read-only into `mongo-init` at `/models`. Its documents replace every `source = 'bootstrap'` document of `model_coeffs` and `model_health` in one transaction, so the database holds exactly the file's bootstrap documents; `retrain` documents are not touched. A missing file is logged and skipped (no bootstrap model yet: speed computes no trend score and no projection, as the contract's absence rules say). A file that does not parse, misses required fields or holds a `source` other than `bootstrap` fails `mongo-init`.
 - `mongo-init` runs on every `up -d`, like `kafka-init`. It keeps the data and identical indexes, and fails if an index exists with other options than in the contract (`IndexOptionsConflict`).
 - A service that uses MongoDB depends on `mongo-init` with `service_completed_successfully` (and on `kafka-init` the same way if it uses Kafka). `docker compose restart` does not rerun `mongo-init`; the node becomes PRIMARY again by itself within seconds.
 
@@ -83,7 +86,8 @@ Running services that implement the storage side of the contracts:
 |---|---|
 | `docker-compose.yml` | the services: `kafka`, `kafka-init`, `mongodb`, `mongo-init`, `speed`, `batch` (profile `spark`), and the volumes |
 | `infra/create-topics.sh` | creates the Kafka topics and applies their settings, run by `kafka-init` |
-| `infra/init-mongo.js` | initiates `rs0`, waits for PRIMARY and creates the contract's indexes, run by `mongo-init` |
+| `infra/init-mongo.js` | initiates `rs0`, waits for PRIMARY, drops the old model indexes, creates the contract's indexes and loads the bootstrap model, run by `mongo-init` |
+| `infra/models/bootstrap.json` | the bootstrap model documents (committed), written by [ml](../ml/README.md#training-runs) |
 | `infra/spark/Dockerfile` | the shared Spark image |
 | `infra/spark/fetch_kafka_jars.py` | image build step: puts the Kafka connector and its dependencies into pyspark's jars |
 | `infra/spark/spark-defaults.conf` | Spark defaults for every job |
@@ -91,7 +95,7 @@ Running services that implement the storage side of the contracts:
 
 ## Tests
 
-Manual, see [RUNNING.md](../RUNNING.md#infrastructure): the stack starts, the topics match the contract, `rs0` is PRIMARY with the contract's indexes, a second `up -d` keeps everything, and the Spark image loads the Kafka source without network. `fetch_kafka_jars.py` has no unit tests; building the image is its test (it fails when the connector is missing).
+Manual, see [RUNNING.md](../RUNNING.md#infrastructure): the stack starts, the topics match the contract, `rs0` is PRIMARY with the contract's indexes, the bootstrap model is loaded, a second `up -d` keeps everything (and loads the same bootstrap documents again), and the Spark image loads the Kafka source without network. `fetch_kafka_jars.py` has no unit tests; building the image is its test (it fails when the connector is missing).
 
 ## Open questions
 
