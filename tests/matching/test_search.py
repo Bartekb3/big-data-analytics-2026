@@ -11,7 +11,10 @@ from .helpers import load
 def test_parse_recorded_answer():
     hits = parse_hits(load("roblox_search_response.json"))
     assert len(hits) == 40
-    assert hits[0] == Hit(7436755782, "[🎃] Grow a Garden 🌶️", "/games/126884695634066/Grow-a-Garden")
+    first = hits[0]
+    assert (first.roblox_id, first.name, first.url_path) == (7436755782, "[🎃] Grow a Garden 🌶️",
+                                                             "/games/126884695634066/Grow-a-Garden")
+    assert isinstance(first.players, int) and first.players >= 0
     assert len({h.roblox_id for h in hits}) == 40
 
 
@@ -23,6 +26,14 @@ def test_parse_skips_other_groups_duplicates_and_items_without_id_or_name():
                                                   {"universeId": 4, "name": "D", "canonicalUrlPath": ""}]},
     ]}
     assert parse_hits(body) == [Hit(1, "A"), Hit(4, "D")]
+
+
+def test_parse_player_count_missing_or_invalid_is_none_and_zero_is_kept():
+    body = {"searchResults": [{"contentGroupType": "Game", "contents": [
+        {"universeId": 1, "name": "A", "playerCount": 0}, {"universeId": 2, "name": "B", "playerCount": 57},
+        {"universeId": 3, "name": "C"}, {"universeId": 4, "name": "D", "playerCount": "12"},
+        {"universeId": 5, "name": "E", "playerCount": True}, {"universeId": 6, "name": "F", "playerCount": -1}]}]}
+    assert [h.players for h in parse_hits(body)] == [0, 57, None, None, None, None]
 
 
 def test_empty_answer_of_the_mock_has_no_hits():

@@ -21,11 +21,15 @@ ID_CHUNK = 1000
 
 
 def match_document(pair: Pair, matched_at: datetime) -> dict:
-    """bv_matches document of a pair; desc_score absent when a description was empty."""
+    """bv_matches document of a pair; desc_score absent when a description was empty, search_players absent
+    when the search result had no player count (missing is not zero)."""
     doc = {"steam_id": Int64(pair.steam.id), "roblox_id": Int64(pair.hit.roblox_id),
-           "confidence": pair.confidence, "title_score": pair.title_score, "matched_at": matched_at}
+           "confidence": pair.confidence, "title_score": pair.title_score, "matched_at": matched_at,
+           "roblox_name": pair.hit.name}
     if pair.desc_score is not None:
         doc["desc_score"] = pair.desc_score
+    if pair.hit.players is not None:
+        doc["search_players"] = pair.hit.players
     return doc
 
 

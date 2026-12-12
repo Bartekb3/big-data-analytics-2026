@@ -107,6 +107,10 @@ Steam -> Roblox "possible counterpart" pairs.
 | `title_score` | double | 0..1 title similarity |
 | `desc_score` | double | 0..1 description similarity; absent when a description was empty |
 | `matched_at` | Date | data time of the latest matching run that produced the pair (the latest `observed_at` in `game_metrics`, not the wall clock) |
+| `roblox_name` | string | name of the Roblox game in the search result of that run |
+| `search_players` | int | `playerCount` of the Roblox game in that search result: a single reading, not a time series; absent when the result had none |
+
+Every pair carries `roblox_name` and `search_players`, tracked or not. An untracked Roblox game (no document in [`games`](#games)) has no other name or player data; for a tracked game, `games` and `game_metrics` are the current source.
 
 ```js
 db.bv_matches.createIndex({ steam_id: 1, roblox_id: 1 }, { unique: true })

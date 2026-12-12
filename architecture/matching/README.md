@@ -63,6 +63,7 @@ Package C, see [owners](../README.md#owners).
 - Pairs with `confidence` at or above the threshold of their group are stored, together with `title_score` and `desc_score`: **tracked 0.5, untracked 0.9** (`MATCHING_THRESHOLD_TRACKED`, `MATCHING_THRESHOLD_UNTRACKED`; defaults `DEFAULT_THRESHOLD_TRACKED`, `DEFAULT_THRESHOLD_UNTRACKED` in `config.py`).
 - Two thresholds, chosen from the labelled sample: tracked hits (title, description, date rule) were all matches from 0.5 up, while untracked hits (title only) share words with unrelated games and were matches in only a minority of pairs even at 0.8-0.9, best at 0.9-1.0. The results per bin are in the M3 report.
 - A run rebuilds `bv_matches` in one transaction: every produced pair is upserted (whole document) with `matched_at` = data time, and pairs no longer produced are deleted.
+- Every stored pair also carries the search result's `name` and `playerCount` (`roblox_name`, `search_players`, absent when the result has no valid count), so the dashboard can show untracked games, which have no document in `games`.
 
 ### Schedule
 
@@ -85,7 +86,7 @@ Run by hand, one command per run ([RUNNING.md](../RUNNING.md#running-each-area))
 | `src/gametrend/matching/__main__.py`, `cli.py` | entry point `python -m gametrend.matching run \| export \| evaluate`; exit 1 on an aborted run, an existing export or an invalid labelled file |
 | `src/gametrend/matching/config.py` | constants (`DEFAULT_THRESHOLD_TRACKED`, `DEFAULT_THRESHOLD_UNTRACKED`, `CANDIDATE_MAX_AGE`, search path and pace, sample bins, sizes and seed), `Thresholds`, `Settings`, `settings_from_env` (`MONGO_URI`, unless reading a dataset; `MATCHING_API_URL`, `MATCHING_THRESHOLD_TRACKED`, `MATCHING_THRESHOLD_UNTRACKED`) |
 | `src/gametrend/matching/candidates.py` | `SteamGame`, `data_now`, `to_steam_game`, `select_candidates` |
-| `src/gametrend/matching/search.py` | `Hit`, `parse_hits` (omni-search answer), `HttpSearcher` (one paced GET per query), `SearchError` |
+| `src/gametrend/matching/search.py` | `Hit` (id, name, URL path, player count), `parse_hits` (omni-search answer), `HttpSearcher` (one paced GET per query), `SearchError` |
 | `src/gametrend/matching/titles.py` | `normalize_title`, `STOPWORDS`, `core_tokens`, `title_score` |
 | `src/gametrend/matching/scoring.py` | `RobloxGame`, `Pair`, `DescriptionModel` (TF-IDF), `confidence`, `date_rule_passes`, `score_pairs`, `above_threshold` |
 | `src/gametrend/matching/dataset_store.py` | `DatasetStore`: the read side of `MatchStore` over the archive dataset (`games.parquet`, `buckets_5m.parquet`), for `export --dataset`; missing values left out |
@@ -102,9 +103,9 @@ Unit tests in `tests/matching/`, no network and no MongoDB; fixtures `api_test/r
 
 - title normalisation, stopwords and title score on the recorded titles;
 - data time, candidate rule (90-day edge, future and undated games);
-- answer parsing, the exact query, pacing, and every kind of failed call raising `SearchError`;
+- answer parsing (including the player count), the exact query, pacing, and every kind of failed call raising `SearchError`;
 - TF-IDF similarity, absent `desc_score`, date rule, tracked and untracked pairs, the threshold of each group;
-- `bv_matches` documents (`Long` ids, absent `desc_score`), rebuild operations, the transaction and the data-time reads against fakes of pymongo;
+- `bv_matches` documents (`Long` ids, absent `desc_score`, `roblox_name`, `search_players` kept at 0 and absent without a valid count), rebuild operations, the transaction and the data-time reads against fakes of pymongo;
 - a run with fakes: candidates split by search result, stored pairs, and every abort leaving `bv_matches` untouched;
 - stratified sample (small bins whole, reproducible), export rows and files, refusal to overwrite;
 - precision per bin and refusal of unlabelled or inconsistent rows; settings and their defaults;

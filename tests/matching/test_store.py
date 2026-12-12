@@ -14,17 +14,23 @@ from .helpers import GARDEN, day
 NOW = day(2026, 11, 11) + timedelta(hours=17)
 
 
-def _pair(roblox_id, desc=0.5):
-    return Pair(steam=GARDEN, hit=Hit(roblox_id, "x"), tracked=desc is not None, title_score=0.9,
+def _pair(roblox_id, desc=0.5, players=None):
+    return Pair(steam=GARDEN, hit=Hit(roblox_id, "x", players=players), tracked=desc is not None, title_score=0.9,
                 confidence=0.7 if desc is not None else 0.9, desc_score=desc)
 
 
 def test_match_document_types_and_absent_desc_score():
     doc = match_document(_pair(5), NOW)
     assert doc == {"steam_id": Int64(111), "roblox_id": Int64(5), "confidence": 0.7, "title_score": 0.9,
-                   "desc_score": 0.5, "matched_at": NOW}
+                   "desc_score": 0.5, "matched_at": NOW, "roblox_name": "x"}
     assert isinstance(doc["steam_id"], Int64) and isinstance(doc["roblox_id"], Int64)
     assert "desc_score" not in match_document(_pair(6, desc=None), NOW)
+
+
+def test_match_document_search_players_kept_including_zero_and_absent_when_missing():
+    assert match_document(_pair(5, players=0), NOW)["search_players"] == 0
+    assert match_document(_pair(5, players=1234), NOW)["search_players"] == 1234
+    assert "search_players" not in match_document(_pair(5), NOW)
 
 
 def test_rebuild_upserts_produced_pairs_and_deletes_the_others():

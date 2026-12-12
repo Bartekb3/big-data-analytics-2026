@@ -21,6 +21,11 @@ class Hit:
     roblox_id: int
     name: str
     url_path: str | None = None  # canonicalUrlPath, e.g. /games/<placeId>/<name>
+    players: int | None = None  # playerCount of the search result; None when missing or not a count
+
+
+def _count(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
 def parse_hits(body) -> list[Hit]:
@@ -36,7 +41,8 @@ def parse_hits(body) -> list[Hit]:
             if not isinstance(uid, int) or isinstance(uid, bool) or not name or uid in seen:
                 continue
             seen.add(uid)
-            hits.append(Hit(roblox_id=uid, name=name, url_path=item.get("canonicalUrlPath") or None))
+            hits.append(Hit(roblox_id=uid, name=name, url_path=item.get("canonicalUrlPath") or None,
+                            players=_count(item.get("playerCount"))))
     return hits
 
 

@@ -39,7 +39,8 @@ None.
 ### Matched games
 
 - Selecting a Steam opportunity opens its Steam details and a matched-Roblox table. Read `bv_matches` by `steam_id`, look up `games` with `platform = 'roblox'` and `id = roblox_id` (`$lookup`, or a second `find` with `$in`), and attach the latest `game_metrics` document with a non-null `players` for that Roblox game. One row per matched Roblox ID, never one per historical observation.
-- Each row shows a clickable name, latest players, `growth_3h`, creation date, confidence and the metrics timestamp. Order by latest players descending (missing values last), then Roblox ID.
+- Each row shows a clickable name, latest players, `growth_3h`, creation date, confidence and the metrics timestamp.
+- A matched Roblox game without a document in `games` (an untracked search hit) is shown in grey with `roblox_name` and `search_players` from [`bv_matches`](../contracts/mongodb-collections.md#bv_matches), noted as a single reading at `matched_at`; it has no details page, no history and no `growth_3h`. Order by latest players descending (missing values last), then Roblox ID.
 - Roblox details list all linked possible Steam counterparts, each linking to its Steam details. For each Steam ID, show the same matched-Roblox table under **Other Roblox games matched to this Steam game**, excluding the current Roblox ID. Keep groups separate when a game has multiple Steam matches; no genre-based fallback or extra similarity model.
 - Steam games with no matches show an empty matched-games table. Roblox games with no Steam match show their own metrics and **No Steam match found**.
 - Saturation: match counts use distinct Roblox IDs for the selected Steam game; player totals use each matched game's latest available player count once. Show the number of matched games without player data next to the known-player total; never treat missing counts as zero. A successful match run with no matches gives count and total zero.
