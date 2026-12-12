@@ -15,6 +15,7 @@ How to set up, start and test the project **in its current state of implementati
 | ml archive dataset and EDA notebook | yes (on this computer) | see [Running each area](#running-each-area) |
 | ml bootstrap training, daily retraining | yes (bootstrap in the Spark image; retraining as a step of batch) | see [Running each area](#running-each-area) |
 | matching (run, labelling export, evaluation) | yes (on this computer, by hand; not scheduled in batch yet) | see [Running each area](#running-each-area) |
+| dashboard | yes (on this computer; no Compose service yet) | see [Running each area](#running-each-area) |
 | other areas | not yet | see the [index](README.md) |
 
 ## Prerequisites
@@ -29,6 +30,7 @@ How to set up, start and test the project **in its current state of implementati
 ```
 uv sync                       # create .venv and install dependencies, with pandas, pyarrow, rapidfuzz and scikit-learn for tests and matching (without pyspark, which only the Spark image installs)
 uv sync --extra eda           # instead, for the ml archive dataset and the EDA notebook: adds matplotlib and jupyter
+uv sync --extra dashboard     # instead, for the dashboard: adds streamlit and plotly
 cp .env.example .env          # local configuration (never commit .env)
 ```
 
@@ -122,7 +124,7 @@ docker run --rm -v gametrend_master-data:/data/master:ro -v "${PWD}/export:/out"
 | EDA notebook | `uv run --extra eda jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=600 notebooks/eda.ipynb` | the ml archive dataset |
 | ml bootstrap training | `docker compose run --rm --no-deps -v "${PWD}/gametrend-data/derived:/app/gametrend-data/derived:ro" -v "${PWD}/infra/models:/app/infra/models" batch python -m gametrend.ml.bootstrap` (options `--data`, default `gametrend-data/derived`; `--out`, default `infra/models/bootstrap.json`) | Spark image, the ml archive dataset |
 | ml daily retraining | a step of `batch` (see below) | batch running, at least 3 complete days in `game_metrics_hourly` |
-| dashboard | TBD | MongoDB |
+| dashboard | `uv run --extra dashboard streamlit run src/gametrend/dashboard/app.py`, then http://localhost:8501; needs `MONGO_URI` | MongoDB with data (ingestion and speed on the mock; `bv_matches` from matching, models from `mongo-init` / batch) |
 | demo | TBD | TBD |
 | mockapi | `uv run python -m gametrend.mockapi serve --data-dir <collector data dir>` | a collector archive |
 | mockapi reference client | `uv run python -m gametrend.mockapi check --base-url http://127.0.0.1:8080 --duration 300 --data-dir <collector data dir>` | a running mock |
@@ -142,6 +144,8 @@ ml bootstrap training: works in bash and PowerShell; logs one quality line per m
 ml daily retraining: a step of every batch cycle, one log line `retrain: E=... trained ... / waiting ... / up to date`; a model that cannot be trained yet logs one `WARNING` per evaluation day. Switch it off with `ML_RETRAIN=off` in `.env` (e.g. for the demo), then `docker compose --profile spark up -d batch`.
 
 matching: there is no `.env` loading here either, so set `MONGO_URI` first (PowerShell: `$env:MONGO_URI="mongodb://127.0.0.1:27017/?directConnection=true"`). Optional variables: `MATCHING_API_URL` (default `http://127.0.0.1:8080`, the mock), `MATCHING_THRESHOLD_TRACKED`, `MATCHING_THRESHOLD_UNTRACKED` (defaults in `src/gametrend/matching/config.py`). The labelling export needs no MongoDB: with the mock started as below, `uv run python -m gametrend.matching export --dataset gametrend-data/derived` (no `MONGO_URI`). Start the mock inside the [search window](matching/README.md#data-source-the-mock-api), e.g. `uv run python -m gametrend.mockapi serve --data-dir ./gametrend-data --a0 2026-11-10T09:10:00Z`. If MongoDB has no data yet, run ingestion and speed against that mock first, until `games` and `game_metrics` are filled (about 10-15 min). `run` and `export` take about 3 min (one search per second) and log one line: data time, candidates with hits and with an empty result, pairs, stored and deleted matches. An aborted run logs an `ERROR` and leaves `bv_matches` unchanged; on an archived error of the mock (`HTTP 429` / `5xx`) run again, or restart the mock with `--errors off`. Check: `docker compose exec mongodb mongosh gametrend --quiet --eval "db.bv_matches.countDocuments()"`. `export` refuses existing files without `--force`; copy the `sample.csv` to `docs/M3/matching/`, fill its `label` column (1/0), then run `evaluate` on it. Rules: [matching](matching/README.md).
+
+dashboard: no `.env` loading, so set `MONGO_URI` first, as for matching. Without data the views show unavailable values. Views refresh every 60 s; the data time at the top of **Health** must move forward. Rules: [dashboard](dashboard/README.md).
 
 ml archive dataset: one log line per UTC day of the archive, then the totals; the manifest and the files are described in [ml § Archive dataset](ml/README.md#archive-dataset). Run it again only when the archive or the builder changes. EDA notebook: reads only that directory and refuses it without `manifest.json`; it overwrites the figures in `docs/M3/figures/` (PDF, plus `stats.tex`); commit it with its outputs.
 

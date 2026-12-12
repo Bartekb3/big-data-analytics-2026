@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Shared code that several areas must compute identically: metric definitions (bucketing, growth, `new_visits`), the history read across 5-minute and hourly data, the retention cutoff, and the Kafka event contract check used by the producers and by speed. Not a place for area-specific helpers.
+Shared code that several areas must compute identically: metric definitions (bucketing, growth, `new_visits`), the history read across 5-minute and hourly data, the data time of a platform, the retention cutoff, and the Kafka event contract check used by the producers and by speed. Not a place for area-specific helpers.
 
 ## Owner
 
@@ -13,7 +13,8 @@ Package B, see [owners](../README.md#owners). Other areas consume it; changes in
 | module | status | notes |
 |---|---|---|
 | metric functions (bucket, growth, `new_visits`) | in-progress | used by speed and batch |
-| history read (`read_metrics`) | planned | used by dashboard (and ml if needed) |
+| history read (`read_metrics`) | in-progress | used by dashboard (and ml if needed) |
+| data time (`latest_observed_at`) | in-progress | used by dashboard and matching |
 | retention cutoff | in-progress | used by batch retention and history read |
 | model features and prediction (shared by speed and ml) | implemented | implements [model features](../contracts/mongodb-collections.md#model-features); used by ml and speed |
 | model check (shared by speed and ml) | in-progress | used by ml before writing a model and by speed after reading one |
@@ -21,7 +22,7 @@ Package B, see [owners](../README.md#owners). Other areas consume it; changes in
 
 ## Inputs
 
-- [`game_metrics`](../contracts/mongodb-collections.md#game_metrics), [`game_metrics_hourly`](../contracts/mongodb-collections.md#game_metrics_hourly) - for history reads.
+- [`game_metrics`](../contracts/mongodb-collections.md#game_metrics), [`game_metrics_hourly`](../contracts/mongodb-collections.md#game_metrics_hourly) - for history reads; `game_metrics` also for the data time.
 - [Kafka topics](../contracts/kafka-topics.md) - the event format the contract check implements.
 
 ## Outputs
@@ -32,7 +33,10 @@ None (library code).
 
 - Metric functions implement the [metric definitions](../contracts/mongodb-collections.md#metric-definitions) exactly; speed and batch call the same functions on sequences of 5-minute buckets of one game, so live and hourly numbers agree.
 - Metric functions take plain Python values (`int | None`, timezone-aware UTC `datetime`) and raise `ValueError` on NaN, `pd.NA`, numpy scalars or naive datetimes. Callers reading pandas or other loose sources convert explicitly with the normalisation helper first; a batch error must fail loudly, never write NaN.
-- History reads go through one function, planned as `read_metrics(platform, id, from, to)`, choosing per UTC hour: the hour's 5-minute documents from `game_metrics` if it has any, otherwise its `game_metrics_hourly` document. This does not depend on the history read and the batch retention job computing the same cutoff.
+- History reads go through one function, `read_metrics(db, platform, id, start, end)`, returning the points with times in `[start, end)` and choosing per UTC hour (`choose_per_hour`, pure): the hour's 5-minute documents from `game_metrics` if it has any, otherwise its `game_metrics_hourly` document. This does not depend on the history read and the batch retention job computing the same cutoff.
+  - The rule is literal: documents without `players` (votes first) still count as the hour's 5-minute documents, so an hour holding only such documents is a gap, even when its hourly document has players.
+  - A point (`HistoryPoint`) holds `ts` (bucket start or `hour_ts`), `players` (`None` when absent), `resolution` (`5min` / `1h`) and `updated` (Roblox; `None` when absent); no other field.
+- Data time of a platform (`latest_observed_at(db, platform)`): the latest `observed_at` among the `game_metrics` documents of the platform in the 10 minutes (`LATEST_LOOKBACK`) up to its latest bucket. The latest bucket can hold only documents without player data (votes first), which have no `observed_at`. `None` without data. Matching takes the later of the two platforms as the data time of a run; the dashboard uses each platform's value and their maximum.
 - Model features and prediction: one implementation of the [model features](../contracts/mongodb-collections.md#model-features) and the [model prediction](../contracts/mongodb-collections.md#metric-definitions), used by speed (live scoring) and ml (training rows and evaluation), so training and serving build identical features. Plain functions on plain values, like the metric functions.
   - A feature dictionary holds every numeric feature and only the one-hot features that are 1; the caller that needs a vector (ml) fills the absent ones with 0 in the order of `preprocessing.features`.
   - The functions return `None` where the contract says the trend score or projection is absent (no `created`, cold start, no `players`, fewer than 2 references).
@@ -59,6 +63,7 @@ Both work on the observations of one game, in time order:
 | `src/gametrend/common/normalize.py` | `to_python` (NaN / NaT / `pd.NA` -> None, numpy scalars -> int / float, `pd.Timestamp` -> UTC `datetime`), `to_observation`; recognises pandas and numpy without importing them |
 | `src/gametrend/common/kafka_contract.py` | `is_valid(platform, event)` (exactly the contract's fields, required ones present, types), `SCHEMA`; `field_types()` (field -> `int`, `str`, `iso`, `date`, `str_list`); `parse_utc`, `parse_date` (contract strings -> aware UTC `datetime`, `ValueError` on impossible dates); `TOPIC` (platform -> topic) and `PLATFORM_OF_TOPIC` |
 | `src/gametrend/common/features.py` | `HourlyPoint`, `HourlyHistory` (`at`, `trailing` -> `Trailing`), `trailing_from_parts`, `check_model`, `InvalidModel`, `expected_players_features`, `projection_features`, `hourly_refs`, `ObservationRefs`, `least_squares_slope`, `expected_players_names`, `projection_names`, `predict`, `to_players`, `trend_score`, `projection`; constants `EXPECTED_PLAYERS`, `PROJECTION_3H`, `MODEL_PAIRS`, `TRAILING_WINDOW`, `MIN_TRAILING_HOURS`, `NEUTRAL_LIKE_RATIO`, `PROJECTION_HORIZON`, `LEVEL_OFFSETS`, `MIN_LEVEL_REFS` |
+| `src/gametrend/common/history.py` | `HistoryPoint`, `choose_per_hour`, `read_metrics`, `latest_observed_at`; constants `FIVE_MIN`, `HOURLY`, `LATEST_LOOKBACK` |
 | `src/gametrend/common/retention.py` | `retention_cutoff(now, retention)`; constants `GAME_METRICS_RETENTION`, `MIN_RETENTION` |
 
 ## Tests
@@ -72,6 +77,8 @@ Commands: [RUNNING.md](../RUNNING.md#running-tests). `tests/common/`, no network
 - normalisation: pandas and numpy missing values and scalars, a nullable `Int64` frame;
 - model features: names without reference levels; trailing window boundaries (7 d inside, the hour itself outside), documents without players, like ratio (latest usable votes, neutral 0.5); duplicates and naive times rejected; expected-players values, reference / unseen / missing genre and hour 0 without one-hot, absence without `created` and on cold start (23 / 24 hours); slope with a missing point, projection values, target hour 0, absence without players or with fewer than 2 references, hourly and 5-minute references (15 min boundary, tie to the earlier); prediction ignoring features without a coefficient, trend score and projection formulas; trailing values from parts (division, neutral and `0 / 0` votes, an empty window, bad values rejected) equal to `HourlyHistory.trailing`; the model check accepting documents built from the names (and subsets) and rejecting an unknown pair, a missing or extra coefficient, a missing intercept, duplicates, features not computed here (including a reference genre), missing genre levels, non-finite or non-numeric coefficients;
 - retention cutoff: full hour, mid hour, other retention, naive `now`, the 25 h minimum;
+- history read (against an in-memory fake of pymongo): the per-hour choice, an hour with only documents without players (gap), zero and missing players, `updated` from both resolutions, unsorted and empty input, naive datetimes rejected, one game and the half-open range;
+- data time: a latest bucket without `observed_at`, the 10 min lookback, no data;
 - Kafka contract check: a valid event of every kind, missing, `null`, mistyped (including `bool` as integer) and extra fields, wrong timestamp formats, a kind of the other platform, non-object events, the topic maps; `field_types` covering every field and refusing one name with two types; `parse_utc` / `parse_date` including impossible dates.
 
 ## Open questions

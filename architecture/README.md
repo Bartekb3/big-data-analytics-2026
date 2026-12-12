@@ -60,8 +60,8 @@ Single source of truth for the design of GameTrend Radar. Start here, then open 
 | [batch/README.md](batch/README.md) | Parquet sink, hourly aggregates, retention, tracked set | in-progress |
 | [matching/README.md](matching/README.md) | Steam -> Roblox clone matching, labelling export and evaluation | in-progress |
 | [ml/README.md](ml/README.md) | expected-players and +3 h projection models, archive dataset | implemented |
-| [dashboard/README.md](dashboard/README.md) | Streamlit dashboard | planned |
-| [common/README.md](common/README.md) | shared metric logic and history reads | in-progress |
+| [dashboard/README.md](dashboard/README.md) | Streamlit dashboard | in-progress |
+| [common/README.md](common/README.md) | shared metric logic, history reads and data time | in-progress |
 | [infra/README.md](infra/README.md) | docker compose, Kafka, MongoDB, Spark image and deployment, volumes, memory limits | in-progress |
 | [demo/README.md](demo/README.md) | accelerated data for the presentation | planned |
 | [collector/README.md](collector/README.md) | raw API archive for replay (supporting tool, not part of the Lambda flow) | in-progress |

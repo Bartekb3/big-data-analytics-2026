@@ -90,7 +90,7 @@ Run by hand, one command per run ([RUNNING.md](../RUNNING.md#running-each-area))
 | `src/gametrend/matching/titles.py` | `normalize_title`, `STOPWORDS`, `core_tokens`, `title_score` |
 | `src/gametrend/matching/scoring.py` | `RobloxGame`, `Pair`, `DescriptionModel` (TF-IDF), `confidence`, `date_rule_passes`, `score_pairs`, `above_threshold` |
 | `src/gametrend/matching/dataset_store.py` | `DatasetStore`: the read side of `MatchStore` over the archive dataset (`games.parquet`, `buckets_5m.parquet`), for `export --dataset`; missing values left out |
-| `src/gametrend/matching/store.py` | MongoDB I/O: `MatchStore` (`latest_observed`, `steam_games`, `roblox_games`, `replace_matches` in a transaction), `match_document`, `rebuild_ops` |
+| `src/gametrend/matching/store.py` | MongoDB I/O: `MatchStore` (`latest_observed`: per platform, from `common.history.latest_observed_at`; `steam_games`, `roblox_games`, `replace_matches` in a transaction), `match_document`, `rebuild_ops` |
 | `src/gametrend/matching/run.py` | `collect` (data time, candidates, searches, scoring), `run_matching` (rebuild), `Collected`, `RunReport`, `MatchingError` |
 | `src/gametrend/matching/export.py` | bins, `stratified_sample`, CSV rows of pairs, sample and candidates, `write_export` |
 | `src/gametrend/matching/evaluate.py` | `precision_table` per group and bin, `format_table`, `read_rows` |

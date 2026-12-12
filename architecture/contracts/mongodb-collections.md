@@ -13,7 +13,7 @@ Database `gametrend` (deployment: see [infra](../infra/README.md#design--rules))
 | [`bv_matches`](#bv_matches) | matching (rebuild per run) | batch (tracked set), dashboard | whole project |
 | [`model_coeffs`](#model_coeffs) | ml (daily retraining in batch); infra `mongo-init` (bootstrap model from the repository) | speed, dashboard (model quality) | whole project |
 | [`model_health`](#model_health) | ml (daily retraining in batch); infra `mongo-init` (bootstrap evaluation from the repository) | dashboard | whole project |
-| [`ingest_stats`](#ingest_stats) | ingestion | dashboard (health page) | TBD |
+| [`ingest_stats`](#ingest_stats) | ingestion | none yet | TBD |
 
 ## `game_metrics`
 
@@ -158,7 +158,7 @@ db.model_health.createIndex({ platform: 1, source: 1, evaluated_at: -1 }, { uniq
 
 ## `ingest_stats`
 
-Producer counters for the health page (data freshness, API errors).
+Producer counters (data freshness, API errors). Not written yet, and no area reads it: the dashboard's health page takes freshness from `game_metrics` ([dashboard § Health](../dashboard/README.md#health)).
 
 | field | type | meaning |
 |---|---|---|

@@ -98,11 +98,11 @@ def test_latest_observed_reads_the_latest_buckets_of_both_platforms():
         {"platform": "steam", "ts": ts, "observed_at": ts + timedelta(minutes=4)},
     ])}
     values = MatchStore(FakeClient(), db).latest_observed()
-    assert sorted(v for v in values if v) == [ts + timedelta(minutes=2), ts + timedelta(minutes=4)]
+    assert values == [ts + timedelta(minutes=2), ts + timedelta(minutes=4)]
 
 
 def test_latest_observed_without_data():
-    assert MatchStore(FakeClient(), {GAME_METRICS: FakeCollection()}).latest_observed() == []
+    assert MatchStore(FakeClient(), {GAME_METRICS: FakeCollection()}).latest_observed() == [None, None]
 
 
 def test_replace_matches_in_one_transaction():

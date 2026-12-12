@@ -26,6 +26,12 @@ eda = [
     "matplotlib>=3.8",
     "jupyter>=1.0",
 ]
+# Streamlit dashboard (streamlit run src/gametrend/dashboard/app.py), on the host
+dashboard = [
+    "pandas>=2.2,<2.3",
+    "plotly>=5.20",
+    "streamlit>=1.40",
+]
 # clone matching (python -m gametrend.matching), on the host
 matching = [
     "rapidfuzz>=3.0",

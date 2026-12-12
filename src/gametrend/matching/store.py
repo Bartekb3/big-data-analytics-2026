@@ -3,20 +3,18 @@
 Collections: architecture/contracts/mongodb-collections.md (games, game_metrics, bv_matches).
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from bson.int64 import Int64
-from pymongo import DESCENDING, DeleteOne, ReplaceOne
+from pymongo import DeleteOne, ReplaceOne
 
+from ..common.history import latest_observed_at
 from .scoring import Pair
 
 GAME_METRICS = "game_metrics"
 GAMES = "games"
 BV_MATCHES = "bv_matches"
 PLATFORMS = ("roblox", "steam")
-# Buckets read behind the latest one per platform when looking for the latest observed_at: the latest
-# bucket can hold only documents without player data (votes first), which have no observed_at
-LATEST_LOOKBACK = timedelta(minutes=10)
 ID_CHUNK = 1000
 
 
@@ -47,15 +45,8 @@ class MatchStore:
         self.db = db
 
     def latest_observed(self) -> list[datetime | None]:
-        """observed_at of the documents in the latest buckets of game_metrics, per platform."""
-        values = []
-        for platform in PLATFORMS:
-            latest = self.db[GAME_METRICS].find_one({"platform": platform}, {"ts": 1}, sort=[("ts", DESCENDING)])
-            if latest is None:
-                continue
-            flt = {"platform": platform, "ts": {"$gte": latest["ts"] - LATEST_LOOKBACK}}
-            values += [d.get("observed_at") for d in self.db[GAME_METRICS].find(flt, {"observed_at": 1})]
-        return values
+        """Latest observed_at of game_metrics per platform (common.history.latest_observed_at)."""
+        return [latest_observed_at(self.db, platform) for platform in PLATFORMS]
 
     def steam_games(self) -> list[dict]:
         return list(self.db[GAMES].find({"platform": "steam"}, {"id": 1, "name": 1, "description": 1, "released": 1}))
