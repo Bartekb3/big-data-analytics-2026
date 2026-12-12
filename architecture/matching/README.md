@@ -60,7 +60,8 @@ Package C, see [owners](../README.md#owners).
   - `title_score`: fuzzy token-set ratio of the normalised titles (`rapidfuzz`, 0..1; 0 when a title has no word left).
   - `desc_score`: TF-IDF cosine similarity (`scikit-learn`, English stop words, 0..1) between the Steam `short_description` and the Roblox `description`; vocabulary/IDF fitted on the descriptions of the current candidates and their tracked hits.
   - If either description is empty (always for untracked hits), `confidence = title_score` and `desc_score` is absent.
-- Pairs with `confidence` at or above one fixed threshold are stored, together with `title_score` and `desc_score`. Threshold: `MATCHING_THRESHOLD`, default `DEFAULT_THRESHOLD` in `config.py`, **0.8, provisional** until the labelled sample is evaluated; then the default changes in the code and here.
+- Pairs with `confidence` at or above the threshold of their group are stored, together with `title_score` and `desc_score`: **tracked 0.5, untracked 0.9** (`MATCHING_THRESHOLD_TRACKED`, `MATCHING_THRESHOLD_UNTRACKED`; defaults `DEFAULT_THRESHOLD_TRACKED`, `DEFAULT_THRESHOLD_UNTRACKED` in `config.py`).
+- Two thresholds, chosen from the labelled sample: tracked hits (title, description, date rule) were all matches from 0.5 up, while untracked hits (title only) share words with unrelated games and were matches in only a minority of pairs even at 0.8-0.9, best at 0.9-1.0. The results per bin are in the M3 report.
 - A run rebuilds `bv_matches` in one transaction: every produced pair is upserted (whole document) with `matched_at` = data time, and pairs no longer produced are deleted.
 
 ### Schedule
@@ -69,24 +70,25 @@ Run by hand, one command per run ([RUNNING.md](../RUNNING.md#running-each-area))
 
 ### Evaluation
 
-- **Export** (`export` command): the same searches and scoring as a run, without a threshold and without any MongoDB write. Files in the output directory (default `export/matching/`, ignored by git; existing files are not overwritten without `--force`):
+- **Export** (`export` command): the same searches and scoring as a run, without a threshold and without any MongoDB write. With `--dataset <dir>` it reads `games` and the data time from the archive dataset of [ml](../ml/README.md) (`games.parquet`; the latest `observed_at` of `buckets_5m.parquet`) instead of MongoDB, so it needs neither MongoDB, ingestion nor speed, only the mock for the searches. Files in the output directory (default `export/matching/`, ignored by git; existing files are not overwritten without `--force`):
   - `pairs.csv`: every scored pair, with its group (`tracked` / `untracked`) and confidence bin;
   - `sample.csv`: the stratified sample, with `bin_pairs` (all pairs of its group and bin) and an empty `label` column to fill with `1` (match) or `0`;
   - `candidates.csv`: every candidate, `search` = `hits` or `empty`, number of hits and of tracked hits, so the searched candidates are reported apart from those with an empty result.
 - **Sample**: per group, confidence bins `<0.5`, `0.5-0.6`, ..., `0.9-1.0` (the last includes 1.0); 10 pairs drawn per bin and 5 below 0.5 (for the inspection of missed matches), fixed seed (`config.py`). A bin with fewer pairs is taken whole, nothing is drawn from other bins instead. About 110 pairs.
 - **Labelled sample**: committed as `docs/M3/matching/sample.csv` (evidence for the report and the tests).
-- **Report** (`evaluate` command): per group and bin, the number of labelled pairs, of matches, precision and the number of all pairs of the bin. Bins are sampled evenly, not in proportion to their size, so precision is reported per bin, never pooled over bins. The threshold is chosen from this table; if untracked hits are clearly worse at it, the report states it as a limitation (one threshold for both groups).
+- **Report** (`evaluate` command): per group and bin, the number of labelled pairs, of matches, precision and the number of all pairs of the bin. Bins are sampled evenly, not in proportion to their size, so precision is reported per bin, never pooled over bins. The thresholds of both groups are chosen from this table.
 
 ## Code map
 
 | path | what it contains |
 |---|---|
 | `src/gametrend/matching/__main__.py`, `cli.py` | entry point `python -m gametrend.matching run \| export \| evaluate`; exit 1 on an aborted run, an existing export or an invalid labelled file |
-| `src/gametrend/matching/config.py` | constants (`DEFAULT_THRESHOLD`, `CANDIDATE_MAX_AGE`, search path and pace, sample bins, sizes and seed), `Settings`, `settings_from_env` (`MONGO_URI`, `MATCHING_API_URL`, `MATCHING_THRESHOLD`) |
+| `src/gametrend/matching/config.py` | constants (`DEFAULT_THRESHOLD_TRACKED`, `DEFAULT_THRESHOLD_UNTRACKED`, `CANDIDATE_MAX_AGE`, search path and pace, sample bins, sizes and seed), `Thresholds`, `Settings`, `settings_from_env` (`MONGO_URI`, unless reading a dataset; `MATCHING_API_URL`, `MATCHING_THRESHOLD_TRACKED`, `MATCHING_THRESHOLD_UNTRACKED`) |
 | `src/gametrend/matching/candidates.py` | `SteamGame`, `data_now`, `to_steam_game`, `select_candidates` |
 | `src/gametrend/matching/search.py` | `Hit`, `parse_hits` (omni-search answer), `HttpSearcher` (one paced GET per query), `SearchError` |
 | `src/gametrend/matching/titles.py` | `normalize_title`, `STOPWORDS`, `core_tokens`, `title_score` |
 | `src/gametrend/matching/scoring.py` | `RobloxGame`, `Pair`, `DescriptionModel` (TF-IDF), `confidence`, `date_rule_passes`, `score_pairs`, `above_threshold` |
+| `src/gametrend/matching/dataset_store.py` | `DatasetStore`: the read side of `MatchStore` over the archive dataset (`games.parquet`, `buckets_5m.parquet`), for `export --dataset`; missing values left out |
 | `src/gametrend/matching/store.py` | MongoDB I/O: `MatchStore` (`latest_observed`, `steam_games`, `roblox_games`, `replace_matches` in a transaction), `match_document`, `rebuild_ops` |
 | `src/gametrend/matching/run.py` | `collect` (data time, candidates, searches, scoring), `run_matching` (rebuild), `Collected`, `RunReport`, `MatchingError` |
 | `src/gametrend/matching/export.py` | bins, `stratified_sample`, CSV rows of pairs, sample and candidates, `write_export` |
@@ -101,15 +103,15 @@ Unit tests in `tests/matching/`, no network and no MongoDB; fixtures `api_test/r
 - title normalisation, stopwords and title score on the recorded titles;
 - data time, candidate rule (90-day edge, future and undated games);
 - answer parsing, the exact query, pacing, and every kind of failed call raising `SearchError`;
-- TF-IDF similarity, absent `desc_score`, date rule, tracked and untracked pairs, threshold;
+- TF-IDF similarity, absent `desc_score`, date rule, tracked and untracked pairs, the threshold of each group;
 - `bv_matches` documents (`Long` ids, absent `desc_score`), rebuild operations, the transaction and the data-time reads against fakes of pymongo;
 - a run with fakes: candidates split by search result, stored pairs, and every abort leaving `bv_matches` untouched;
 - stratified sample (small bins whole, reproducible), export rows and files, refusal to overwrite;
-- precision per bin and refusal of unlabelled or inconsistent rows; settings and their defaults.
+- precision per bin and refusal of unlabelled or inconsistent rows; settings and their defaults;
+- the dataset store: `games`-like documents without missing values, data time, a run's collection on the dataset, missing files.
 
 Not covered: a run against the real mock and MongoDB (manual).
 
 ## Open questions
 
-- Value of the confidence threshold (after labelling). Owner C.
 - Moving the candidate list to `tracked_games` and the run into the daily batch cycle, once the tracked set rebuild exists. Owner C.

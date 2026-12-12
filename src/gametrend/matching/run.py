@@ -62,19 +62,22 @@ class RunReport:
     collected: Collected
     stored: int
     deleted: int
-    threshold: float
+    thresholds: object  # config.Thresholds
+    stored_tracked: int = 0
 
     def format(self) -> str:
-        return (f"{self.collected.summary()} stored={self.stored} (confidence >= {self.threshold}) "
-                f"deleted={self.deleted}")
+        return (f"{self.collected.summary()} stored={self.stored} (tracked {self.stored_tracked} at confidence >= "
+                f"{self.thresholds.tracked}, untracked {self.stored - self.stored_tracked} at >= "
+                f"{self.thresholds.untracked}) deleted={self.deleted}")
 
 
-def run_matching(store, searcher, threshold: float) -> RunReport:
+def run_matching(store, searcher, thresholds) -> RunReport:
     """A full run; bv_matches change only when every search succeeded."""
     collected = collect(store, searcher)
-    matches = above_threshold(collected.scored.pairs, threshold)
+    matches = above_threshold(collected.scored.pairs, thresholds)
     deleted = store.replace_matches([match_document(p, collected.now) for p in matches])
-    return RunReport(collected=collected, stored=len(matches), deleted=deleted, threshold=threshold)
+    return RunReport(collected=collected, stored=len(matches), deleted=deleted, thresholds=thresholds,
+                     stored_tracked=sum(p.tracked for p in matches))
 
 
 __all__ = ["Collected", "MatchingError", "RunReport", "SearchError", "collect", "run_matching"]

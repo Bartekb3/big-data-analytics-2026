@@ -110,5 +110,6 @@ def score_pairs(candidates: list[SteamGame], hits: dict[int, list[Hit]],
     return Scored(pairs=pairs, dropped_by_date=dropped)
 
 
-def above_threshold(pairs: list[Pair], threshold: float) -> list[Pair]:
-    return [p for p in pairs if p.confidence >= threshold]
+def above_threshold(pairs: list[Pair], thresholds) -> list[Pair]:
+    """Pairs at or above the threshold of their group (`thresholds.of(tracked)`, config.Thresholds)."""
+    return [p for p in pairs if p.confidence >= thresholds.of(p.tracked)]

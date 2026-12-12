@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 DATABASE = "gametrend"
-# Minimum confidence of a stored pair. PROVISIONAL until the labelled sample is evaluated; then change it
-# here and in architecture/matching/README.md (not only in .env).
-DEFAULT_THRESHOLD = 0.8
+# Minimum confidence of a stored pair, per group: tracked hits (title + description + date rule) and
+# untracked hits (title only). Chosen from the labelled sample (docs/M3/matching/sample.csv); change them
+# here and in architecture/matching/README.md, not only in .env.
+DEFAULT_THRESHOLD_TRACKED = 0.5
+DEFAULT_THRESHOLD_UNTRACKED = 0.9
 # Steam clone candidates: released at most this long before data time (same rule as the tracked set,
 # architecture/batch/README.md#tracked-set-rules)
 CANDIDATE_MAX_AGE = timedelta(days=90)
@@ -29,29 +31,48 @@ DEFAULT_EXPORT_DIR = "export/matching"
 
 
 @dataclass(frozen=True)
+class Thresholds:
+    tracked: float = DEFAULT_THRESHOLD_TRACKED
+    untracked: float = DEFAULT_THRESHOLD_UNTRACKED
+
+    def __post_init__(self):
+        for name, value in (("tracked", self.tracked), ("untracked", self.untracked)):
+            if not 0.0 <= value <= 1.0:
+                raise ValueError(f"{name} threshold must be within 0..1, got {value}")
+
+    def of(self, tracked: bool) -> float:
+        return self.tracked if tracked else self.untracked
+
+
+@dataclass(frozen=True)
 class Settings:
     mongo_uri: str
     api_url: str = DEFAULT_API_URL
-    threshold: float = DEFAULT_THRESHOLD
+    thresholds: Thresholds = Thresholds()
     database: str = DATABASE
-
-    def __post_init__(self):
-        if not 0.0 <= self.threshold <= 1.0:
-            raise ValueError(f"threshold must be within 0..1, got {self.threshold}")
 
     @property
     def search_url(self) -> str:
         return self.api_url.rstrip("/") + SEARCH_PATH
 
 
-def settings_from_env(env=None, api_url: str | None = None, threshold: float | None = None) -> Settings:
-    """MONGO_URI (required), MATCHING_API_URL, MATCHING_THRESHOLD; command-line values win."""
+def _threshold(value: float | None, env, name: str, default: float) -> float:
+    if value is not None:
+        return value
+    raw = env.get(name)
+    return float(raw) if raw else default
+
+
+def settings_from_env(env=None, api_url: str | None = None, threshold_tracked: float | None = None,
+                      threshold_untracked: float | None = None, require_mongo: bool = True) -> Settings:
+    """MONGO_URI (required unless `require_mongo` is False), MATCHING_API_URL, MATCHING_THRESHOLD_TRACKED,
+    MATCHING_THRESHOLD_UNTRACKED; command-line values win."""
     env = os.environ if env is None else env
-    mongo_uri = env.get("MONGO_URI")
-    if not mongo_uri:
+    mongo_uri = env.get("MONGO_URI", "")
+    if not mongo_uri and require_mongo:
         raise ValueError("environment variable MONGO_URI is not set")
-    if threshold is None:
-        raw = env.get("MATCHING_THRESHOLD")
-        threshold = float(raw) if raw else DEFAULT_THRESHOLD
+    thresholds = Thresholds(
+        tracked=_threshold(threshold_tracked, env, "MATCHING_THRESHOLD_TRACKED", DEFAULT_THRESHOLD_TRACKED),
+        untracked=_threshold(threshold_untracked, env, "MATCHING_THRESHOLD_UNTRACKED", DEFAULT_THRESHOLD_UNTRACKED))
     return Settings(mongo_uri=mongo_uri, api_url=api_url or env.get("MATCHING_API_URL") or DEFAULT_API_URL,
-                    threshold=threshold)
+                    thresholds=thresholds)

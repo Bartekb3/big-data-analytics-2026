@@ -86,8 +86,12 @@ def test_candidate_without_hits_gives_no_pairs():
     assert score_pairs([GARDEN], {}, roblox_games()).pairs == []
 
 
-def test_threshold_keeps_pairs_at_or_above_it():
+def test_threshold_keeps_pairs_at_or_above_the_threshold_of_their_group():
+    from gametrend.matching.config import Thresholds
     pairs = score_pairs([GARDEN], {GARDEN.id: search_hits()}, roblox_games()).pairs
-    kept = above_threshold(pairs, 0.8)
+    kept = above_threshold(pairs, Thresholds(tracked=0.8, untracked=0.8))
     assert kept and all(p.confidence >= 0.8 for p in kept)
-    assert len(above_threshold(pairs, 0.0)) == len(pairs)
+    assert len(above_threshold(pairs, Thresholds(tracked=0.0, untracked=0.0))) == len(pairs)
+    only_tracked = above_threshold(pairs, Thresholds(tracked=0.0, untracked=1.0))
+    assert all(p.tracked or p.confidence >= 1.0 for p in only_tracked)
+    assert {p.hit.roblox_id for p in pairs if p.tracked} <= {p.hit.roblox_id for p in only_tracked}

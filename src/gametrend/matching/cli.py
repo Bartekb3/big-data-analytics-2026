@@ -23,11 +23,17 @@ def parse_args(argv=None):
         s.add_argument("--api-url", help=f"base URL of the search API (default: MATCHING_API_URL or "
                                          f"{config.DEFAULT_API_URL})")
         if name == "run":
-            s.add_argument("--threshold", type=float,
-                           help=f"minimum confidence (default: MATCHING_THRESHOLD or {config.DEFAULT_THRESHOLD})")
+            s.add_argument("--threshold-tracked", type=float,
+                           help=f"minimum confidence of tracked hits (default: MATCHING_THRESHOLD_TRACKED or "
+                                f"{config.DEFAULT_THRESHOLD_TRACKED})")
+            s.add_argument("--threshold-untracked", type=float,
+                           help=f"minimum confidence of untracked hits (default: MATCHING_THRESHOLD_UNTRACKED or "
+                                f"{config.DEFAULT_THRESHOLD_UNTRACKED})")
         else:
             s.add_argument("--out", default=config.DEFAULT_EXPORT_DIR, help="output directory (default: %(default)s)")
             s.add_argument("--force", action="store_true", help="overwrite existing files")
+            s.add_argument("--dataset", help="read games and data time from the archive dataset in this directory "
+                                             "(gametrend.ml.build_dataset output) instead of MongoDB")
     e = sub.add_parser("evaluate", help="precision per group and confidence bin from a labelled sample.csv")
     e.add_argument("labels", help="labelled sample.csv")
     return p.parse_args(argv)
@@ -61,17 +67,29 @@ def main(argv=None) -> int:
     from .search import HttpSearcher, SearchError
 
     try:
-        settings = config.settings_from_env(api_url=args.api_url, threshold=getattr(args, "threshold", None))
+        dataset = getattr(args, "dataset", None)
+        settings = config.settings_from_env(api_url=args.api_url,
+                                            threshold_tracked=getattr(args, "threshold_tracked", None),
+                                            threshold_untracked=getattr(args, "threshold_untracked", None),
+                                            require_mongo=not dataset)
         if args.command == "export":
             check_overwrite(Path(args.out), args.force)  # before the searches, not after them
     except (ValueError, ExportExists) as exc:
         log.error("%s", exc)
         return 1
-    client, store = _connect(settings)
+    if dataset:
+        from .dataset_store import DatasetStore
+        try:
+            client, store = None, DatasetStore(Path(dataset))
+        except FileNotFoundError as exc:
+            log.error("%s", exc)
+            return 1
+    else:
+        client, store = _connect(settings)
     searcher = HttpSearcher(settings.search_url)
     try:
         if args.command == "run":
-            report = run_matching(store, searcher, settings.threshold)
+            report = run_matching(store, searcher, settings.thresholds)
             log.info("%s", report.format())
             return 0
         collected = collect(store, searcher)
@@ -83,4 +101,5 @@ def main(argv=None) -> int:
         log.error("%s; bv_matches unchanged", exc)
         return 1
     finally:
-        client.close()
+        if client is not None:
+            client.close()

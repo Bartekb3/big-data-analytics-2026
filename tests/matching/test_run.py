@@ -2,6 +2,7 @@ from datetime import timedelta
 
 import pytest
 
+from gametrend.matching.config import Thresholds
 from gametrend.matching.run import MatchingError, collect, run_matching
 from gametrend.matching.search import SearchError
 
@@ -39,34 +40,38 @@ def test_collect_uses_data_time_and_splits_candidates_by_search_result():
 
 def test_run_stores_pairs_at_or_above_the_threshold_with_data_time():
     store = _store()
-    report = run_matching(store, FakeSearcher({"Grow a Garden": search_hits()}), 0.8)
+    report = run_matching(store, FakeSearcher({"Grow a Garden": search_hits()}), Thresholds(tracked=0.0, untracked=0.8))
     assert report.stored == len(store.replaced) > 0
-    assert all(d["confidence"] >= 0.8 and d["matched_at"] == NOW for d in store.replaced)
-    assert "stored=" in report.format()
+    assert all(d["matched_at"] == NOW for d in store.replaced)
+    assert report.stored_tracked == 1  # the one tracked hit passes its own (zero) threshold
+    tracked_id = next(p.hit.roblox_id for p in collect(_store(), FakeSearcher({"Grow a Garden": search_hits()})).scored.pairs
+                      if p.tracked)
+    assert all(d["confidence"] >= 0.8 for d in store.replaced if d["roblox_id"] != tracked_id)
+    assert "tracked 1 at confidence >= 0.0" in report.format()
 
 
 def test_failed_search_aborts_without_writing():
     store = _store()
     with pytest.raises(SearchError):
-        run_matching(store, FakeSearcher({"Grow a Garden": search_hits()}, fail_on="Unsearched Hit"), 0.8)
+        run_matching(store, FakeSearcher({"Grow a Garden": search_hits()}, fail_on="Unsearched Hit"), Thresholds())
     assert store.replaced is None
 
 
 def test_no_data_time_aborts():
     store = _store(observed=[None])
     with pytest.raises(MatchingError, match="game_metrics"):
-        run_matching(store, FakeSearcher({}), 0.8)
+        run_matching(store, FakeSearcher({}), Thresholds())
     assert store.replaced is None
 
 
 def test_no_candidate_aborts():
     store = FakeStore([NOW], [STEAM[2]], [])
     with pytest.raises(MatchingError, match="no Steam game"):
-        run_matching(store, FakeSearcher({}), 0.8)
+        run_matching(store, FakeSearcher({}), Thresholds())
 
 
 def test_all_searches_empty_aborts_instead_of_deleting_every_match():
     store = _store()
     with pytest.raises(MatchingError, match="search window"):
-        run_matching(store, FakeSearcher({}), 0.8)
+        run_matching(store, FakeSearcher({}), Thresholds())
     assert store.replaced is None
