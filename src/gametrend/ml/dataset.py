@@ -184,12 +184,15 @@ class BuildResult:
 def build(read_hour: Callable[[datetime], Iterable[tuple[str, dict]]], first_hour: datetime,
           last_hour: datetime, window_hours: int,
           on_window: Callable[[list[dict], list[dict]], None],
-          on_day: Callable[[date, Counter], None] | None = None) -> BuildResult:
+          on_day: Callable[[date, Counter], None] | None = None,
+          on_events: Callable[[list[datetime], list[tuple[str, dict]]], None] | None = None) -> BuildResult:
     """Process the archive hour by hour.
 
     `read_hour(h)`: (feed, raw record) of the archive files of hour `h`. `on_window(hourly, buckets)`
     receives each window's rows, in time order. `on_day(day, counts)` is called after the last hour of each
-    UTC day was read, with that day's counters summed over the feeds.
+    UTC day was read, with that day's counters summed over the feeds. `on_events(hours, events)`, when
+    given, is called after `on_window` of the same window with its valid events, all kinds, as
+    (platform, contract event) in read order (the demo backfill scores them as speed would).
 
     An event belongs to the hour of its `ts`. The collector files a record under the hour of its
     `requested_at`, which is the event time, so every event falls into the hour being read; an event of
@@ -200,6 +203,7 @@ def build(read_hour: Callable[[datetime], Iterable[tuple[str, dict]]], first_hou
     result = BuildResult(games=[])
     day = Counter()
     for hours in windows(first_hour, last_hour, window_hours):
+        window_events: list[tuple[str, dict]] = []
         for h in hours:
             for feed, rec in read_hour(h):
                 events, counts = parse_record(feed, rec)
@@ -215,6 +219,8 @@ def build(read_hour: Callable[[datetime], Iterable[tuple[str, dict]]], first_hou
                 for event in events:
                     if event["kind"] == "meta":
                         metas.add(platform, event)
+                        if on_events is not None:
+                            window_events.append((platform, event))
                         continue
                     tup = hourly_event(event)
                     if tup is None:
@@ -224,6 +230,8 @@ def build(read_hour: Callable[[datetime], Iterable[tuple[str, dict]]], first_hou
                         result.late_events += 1
                         continue
                     buffer.setdefault(event_hour, {}).setdefault((platform, event["id"]), []).append(tup)
+                    if on_events is not None:
+                        window_events.append((platform, event))
             if on_day is not None and (h.hour == 23 or h == hours[-1] and h + HOUR > last_hour):
                 on_day(h.date(), day)
                 day = Counter()
@@ -232,6 +240,8 @@ def build(read_hour: Callable[[datetime], Iterable[tuple[str, dict]]], first_hou
             for key, tuples in buffer.get(h, {}).items():
                 merged.setdefault(key, []).extend(tuples)
         on_window(*aggregate_window(merged, hours))
+        if on_events is not None:
+            on_events(hours, window_events)
         for h in [h for h in buffer if h < hours[-1]]:
             del buffer[h]  # the last hour stays as the predecessor of the next window
     result.games = metas.rows()

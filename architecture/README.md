@@ -64,7 +64,7 @@ Single source of truth for the design of GameTrend Radar. Start here, then open 
 | [dashboard/README.md](dashboard/README.md) | Streamlit dashboard | in-progress |
 | [common/README.md](common/README.md) | shared metric logic, history reads and data time | in-progress |
 | [infra/README.md](infra/README.md) | docker compose, Kafka, MongoDB, Spark image and deployment, volumes, memory limits | in-progress |
-| [demo/README.md](demo/README.md) | accelerated data for the presentation | planned |
+| [demo/README.md](demo/README.md) | fast backfill of MongoDB up to T0 from the archive, accelerated replay from T0 | in-progress |
 | [collector/README.md](collector/README.md) | raw API archive for replay (supporting tool, not part of the Lambda flow) | in-progress |
 | [mockapi/README.md](mockapi/README.md) | mock Roblox and Steam APIs serving the archive on a replay clock | in-progress |
 

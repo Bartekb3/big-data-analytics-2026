@@ -70,23 +70,31 @@ def _write_json(path: Path, data: dict) -> None:
     os.replace(_tmp(path), path)
 
 
-def write_dataset(raw_dir: Path, out_dir: Path, window_hours: int = config.DEFAULT_WINDOW_HOURS,
-                  timer=time.monotonic) -> dict:
-    """Build the dataset from `raw_dir` (the collector's raw/ directory) into `out_dir`; returns the manifest."""
+def archive_reader(raw_dir: Path, unreadable: dict):
+    """(hours with archive files, read_hour) for the feeds of config.FEEDS under `raw_dir` (the collector's
+    raw/ directory); read_hour(h) yields (feed, raw record) of hour h. Broken lines and files are counted in
+    `unreadable`. Also used by the demo backfill."""
     groups = {feed: hour_groups(raw_dir / feed) if (raw_dir / feed).is_dir() else {} for feed in config.FEEDS}
     hours = sorted({h for g in groups.values() for h in g})
     if not hours:
         raise FileNotFoundError(f"no archive hour files of {', '.join(config.FEEDS)} under {raw_dir}")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / config.MANIFEST_FILE).unlink(missing_ok=True)
-
-    unreadable: dict = {}  # broken lines / files, counted by the archive reader
 
     def read_hour(h):
         for feed in config.FEEDS:
             for rec in merge_hour(groups[feed].get(h, []), unreadable):
                 rec.pop("_t", None)
                 yield feed, rec
+
+    return hours, read_hour
+
+
+def write_dataset(raw_dir: Path, out_dir: Path, window_hours: int = config.DEFAULT_WINDOW_HOURS,
+                  timer=time.monotonic) -> dict:
+    """Build the dataset from `raw_dir` (the collector's raw/ directory) into `out_dir`; returns the manifest."""
+    unreadable: dict = {}  # broken lines / files, counted by the archive reader
+    hours, read_hour = archive_reader(raw_dir, unreadable)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / config.MANIFEST_FILE).unlink(missing_ok=True)
 
     start = day_start = timer()
 

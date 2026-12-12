@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from gametrend.batch.hourly import aggregate_game
+from gametrend.common.kafka_contract import parse_utc
 from gametrend.ml.dataset import (EVENT_FIELDS, LatestMeta, _real_dates, aggregate_window, build, hourly_event,
                                   parse_record, windows)
 
@@ -215,3 +216,18 @@ def test_steam_appdetails_in_the_archive_becomes_a_games_row():
     _, _, _, result = run(records, window_hours=2, hours=1)
     assert result.games[0]["genres"] == ["Action"]
     assert result.games[0]["released"] == datetime(2025, 3, 3, tzinfo=UTC)
+
+
+def test_on_events_gets_each_windows_valid_events_after_its_rows():
+    records = synthetic_archive(hours=4)
+    calls, seen = [], []
+    build(by_hour(records), T0, T0 + timedelta(hours=3), 2, lambda h, b: calls.append("window"),
+          on_events=lambda hours, events: (calls.append("events"), seen.append((hours, events))))
+    assert calls == ["window", "events", "window", "events"]
+    assert [hours for hours, _ in seen] == [[T0, T0 + timedelta(hours=1)], [T0 + timedelta(hours=2), T0 + timedelta(hours=3)]]
+    events = [e for _, evs in seen for e in evs]
+    expected = [e for feed, rec in records for e in parse_record(feed, rec)[0]]
+    assert sorted(map(repr, (e for _, e in events))) == sorted(map(repr, expected))
+    assert {p for p, _ in events} == {"roblox", "steam"} and any(e["kind"] == "meta" for _, e in events)
+    for hours, evs in seen:  # every event in its own window
+        assert all(hours[0] <= parse_utc(e["ts"]) < hours[-1] + timedelta(hours=1) for _, e in evs)
