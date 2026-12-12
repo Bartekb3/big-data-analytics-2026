@@ -1,28 +1,6 @@
-from pyspark.sql.types import (
-    IntegerType,
-    LongType,
-    StructField,
-    StructType,
-    TimestampType,
-)
-
-HOURLY_SCHEMA = StructType([
-    StructField("id", LongType(), False),
-    StructField("hour_ts", TimestampType(), False),
-    StructField("players", IntegerType(), True),
-])
 TRAILING_DAYS = 7
 SUNDAY, SATURDAY = 1, 7
 MIN_HISTORY_HOURS = 24
-
-
-def read_hourly(spark, db, platform, start, end):
-    docs = db["game_metrics_hourly"].find(
-        {"platform": platform, "hour_ts": {"$gte": start, "$lt": end}},
-        {"_id": 0, "id": 1, "hour_ts": 1, "players": 1},
-    )
-    rows = [(int(d["id"]), d["hour_ts"], d.get("players")) for d in docs]
-    return spark.createDataFrame(rows, HOURLY_SCHEMA)
 
 
 def add_trailing_mean(df):
@@ -79,3 +57,13 @@ def select_training_rows(df, start, end):
         & (F.col("history_hours") >= MIN_HISTORY_HOURS)
         & (F.col("trailing_mean").isNotNull())
     )
+
+
+def training_rows(hourly, start, end):
+
+    df = add_history_hours(hourly)
+    df = add_time_features(df)
+    df = add_trailing_mean(df)
+    df = select_training_rows(df, start, end)
+
+    return df

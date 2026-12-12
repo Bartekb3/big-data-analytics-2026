@@ -1,5 +1,5 @@
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from gametrend.ml.features import (
@@ -7,6 +7,7 @@ from gametrend.ml.features import (
     add_time_features,
     add_trailing_mean,
     select_training_rows,
+    training_rows,
 )
 
 pytestmark = pytest.mark.spark
@@ -177,3 +178,48 @@ def test_drops_rows_without_players(spark):
 def test_drops_rows_without_trailing_mean(spark):
     rows = [(1, at(6, 10), 1, 30, None), (1, at(6, 11), 2, 30, 1.0)]
     assert selected_players(spark, rows) == [2]
+
+
+def hourly_rows(game, first, hours, players, missing=()):
+    """One row per hour from `first`; the hours listed in `missing` have no players."""
+    rows = []
+    for i in range(hours):
+        ts = first + timedelta(hours=i)
+        rows.append((game, ts, None if ts in missing else players))
+    return rows
+
+
+def training_summary(spark, rows, start, end):
+    """Per game: (number of training rows, smallest history_hours, set of trailing means rounded)."""
+    df = spark.createDataFrame(rows, "id long, hour_ts timestamp, players int")
+    result = training_rows(df, start, end).collect()
+    summary = {}
+    for game in sorted({row["id"] for row in result}):
+        own = [row for row in result if row["id"] == game]
+        summary[game] = (
+            len(own),
+            min(row["history_hours"] for row in own),
+            {round(row["trailing_mean"], 6) for row in own},
+        )
+    return summary
+
+
+def test_old_game_trains_on_last_7_days_with_full_history(spark):
+    rows = hourly_rows(1, at(1, 0), 14 * 24, 100)  # 1.11-14.11
+    count, min_history, means = training_summary(spark, rows, at(8, 0), at(15, 0))[1]
+    assert count == 7 * 24  # dni 1-7 są tylko historią średniej
+    assert min_history == 7 * 24
+    assert means == {round(math.log1p(100), 6)}
+
+
+def test_new_game_waits_24_hours_and_skips_missing_players(spark):
+    rows = hourly_rows(2, at(11, 0), 4 * 24, 50, missing={at(12, 10)})  # 11.11-14.11
+    count, min_history, means = training_summary(spark, rows, at(8, 0), at(15, 0))[2]
+    assert count == 4 * 24 - 24 - 1  # bez pierwszej doby i bez godziny bez graczy
+    assert min_history == 24
+    assert means == {round(math.log1p(50), 6)}
+
+
+def test_games_outside_the_window_are_not_trained(spark):
+    rows = hourly_rows(1, at(1, 0), 14 * 24, 100) + hourly_rows(3, at(1, 0), 3 * 24, 10)  # gra 3 zniknęła 4.11
+    assert set(training_summary(spark, rows, at(8, 0), at(15, 0))) == {1}
