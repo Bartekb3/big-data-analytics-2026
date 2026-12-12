@@ -82,7 +82,7 @@ MODELS = [
     model_doc(model="expected_players", coeffs={"age_days": 0.001, "trailing_level": 1.0}, genre_levels=["A"]),
     model_doc(model="expected_players", source="bootstrap", trained_at=t("00:00", day=9), coeffs={"age_days": 9.0}),
     model_doc(coeffs={"level": 1.0}),
-    model_doc(platform="steam", source="bootstrap", coeffs={"level": 1.0, "slope": 1.0}),
+    model_doc(platform="steam", source="bootstrap", coeffs={"level": 1.0, "level_24h": 1.0}),
 ]
 
 
@@ -93,6 +93,10 @@ def _scored_batch(models=MODELS):
     history = [doc(t("11:02"), players=110, visits=900), doc(t("10:02"), players=100, visits=800),
                doc(t("11:02"), players=300, platform="steam", gid=730),
                doc(t("10:02"), players=200, platform="steam", gid=730)]
+    # projection references: 24 h and 21 h before the 12:00 bucket
+    history += [doc(t("12:02", day=5), players=90), doc(t("15:02", day=5), players=95),
+                doc(t("12:02", day=5), players=350, platform="steam", gid=730),
+                doc(t("15:02", day=5), players=380, platform="steam", gid=730)]
     games = [{"id": 1, "created": CREATED, "genre_l1": "A"}]
     rows = [hourly_row(1, t("12:00"), 24, 24 * math.log1p(99), up=9, down=1, vote_at=t("11:00")),
             hourly_row(2, t("12:00"), 23, 23.0)]  # game 2: cold start
@@ -130,7 +134,7 @@ def test_without_an_expected_players_model_games_and_hourly_are_not_read():
 
 def test_an_invalid_model_gives_no_field_and_a_warning_reason():
     broken = model_doc(platform="steam", coeffs={"level": 1.0})
-    broken["preprocessing"]["features"].append("slope")  # slope without a coefficient
+    broken["preprocessing"]["features"].append("level_24h")  # level_24h without a coefficient
     store, report, sets = _scored_batch(MODELS + [broken])  # the retrain wins over the bootstrap, and is broken
     assert "projection_3h" not in sets[("steam", 730)]
     assert len(report.invalid_models) == 1 and "projection_3h/steam" in report.invalid_models[0]

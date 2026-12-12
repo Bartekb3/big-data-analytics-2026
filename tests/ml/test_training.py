@@ -50,9 +50,9 @@ def test_retrain_days_window():
 
 def test_read_ranges_boundaries():
     r = read_ranges(date(2026, 11, 6), date(2026, 11, 10))
-    assert r.hourly_from == utc(6, 0) - timedelta(days=7, hours=3)
+    assert r.hourly_from == utc(6, 0) - timedelta(days=7)  # the trailing window covers the 24 h reference
     assert r.hourly_to == utc(11, 3)
-    assert r.buckets_from == utc(9, 2, 45)     # start of E - 21 h - 15 min
+    assert r.buckets_from == utc(8, 23, 40)    # start of E - 24 h - 15 min - 5 min (observed_at after ts)
     assert r.buckets_to == utc(11, 3, 15)      # end of E + 3 h + 15 min
 
 
@@ -81,13 +81,15 @@ def test_genre_levels_come_from_rows_after_the_filters():
     assert genre_levels(hists, games, {date(2026, 11, 9)}) == ["RPG"]
 
 
-def test_projection_rows_need_the_target_and_two_references():
-    pts = [(5, utc(9, h), 100 + h) for h in (0, 1, 3, 4, 5, 6, 7)]
+def test_projection_rows_need_the_target_and_both_references():
+    pts = [(5, utc(8, h), 50 + h) for h in (3, 4, 5, 6, 8)] + [(5, utc(9, h), 100 + h) for h in (3, 4, 5, 6, 7)]
     rows = projection_rows(histories(_rows(pts, "steam"), "steam"), {date(2026, 11, 9)})
-    # 03: refs 02 missing, 01, 00 -> 2 refs, target 06 ok; 04: refs 03, 01 (02 missing) -> ok, target 07
-    # 00, 01: fewer than 2 refs; 05+: no target
-    assert [r.ts for r in rows] == [utc(9, 3), utc(9, 4)]
+    # 9 Nov 03: refs 8 Nov 03 (24 h) and 06 (21 h), target 06 -> a row; 04: 21 h ref (8 Nov 07) missing;
+    # 05: target 08 missing; 06, 07: a reference missing; 8 Nov hours are not training days
+    assert [r.ts for r in rows] == [utc(9, 3)]
     assert rows[0].label == pytest.approx(math.log1p(106))
+    assert rows[0].features["level_24h"] == pytest.approx(math.log1p(53))
+    assert rows[0].features["level_21h"] == pytest.approx(math.log1p(56))
 
 
 # --- fit -------------------------------------------------------------------------------------------------
@@ -156,15 +158,16 @@ def _bucket(gid, ts, players):
 
 
 def test_projection_evaluation_scores_only_targets_with_both_baselines():
-    coeffs = {"intercept": math.log1p(50), "level": 0.0, "slope": 0.0}  # always projects 50
+    coeffs = {"intercept": math.log1p(50), "level": 0.0, "level_24h": 0.0, "level_21h": 0.0}  # always 50
     e = date(2026, 11, 10)
-    b = [_bucket(1, utc(10, 9), 40), _bucket(1, utc(10, 10), 42), _bucket(1, utc(10, 11), 44),
-         _bucket(1, utc(10, 12), 46),                      # scored: refs 11, 10, 09
-         _bucket(1, utc(10, 15), 60),                      # its target
-         _bucket(1, utc(9, 15), 30),                       # its "same time yesterday"
+    b = [_bucket(1, utc(10, 12), 46),                      # scored: refs 9 Nov 12 and 15
+         _bucket(1, utc(10, 15), 60),                      # its target; not scored (21 h ref, target missing)
+         _bucket(1, utc(9, 12), 5),                        # its 24 h reference (outside E: not scored)
+         _bucket(1, utc(9, 15), 30),                       # its 21 h reference and "same time yesterday"
          _bucket(1, utc(10, 13), 47),                      # target 16 missing: not scored
-         _bucket(1, utc(9, 12), 5),                        # outside E
-         _bucket(2, utc(10, 12), 10)]                      # no references: not scored
+         _bucket(2, utc(10, 12), 10),                      # no references: not scored
+         _bucket(3, utc(10, 12), 10), _bucket(3, utc(10, 15), 20),
+         _bucket(3, utc(9, 15), 15)]                       # target and baselines, no 24 h reference
     out = evaluate_projection(coeffs, b, "steam", e)
     assert out["n"] == 1
     assert out["mae_model"] == pytest.approx(10.0)    # |50 - 60|
@@ -202,11 +205,11 @@ def test_train_run_documents():
 
 
 def test_a_pair_that_cannot_be_fitted_does_not_stop_the_others():
-    result = train_run(_data(), E, {"roblox": TRAIN_DAYS, "steam": TRAIN_DAYS}, "retrain", numpy_fit, min_rows=750)
-    # 8 Roblox games: expected players 8 * (19 + 72) = 728 rows (cold start before 6 Nov 05:00), projection
-    # 8 * 96 = 768; 6 Steam games: 6 * 96 = 576
-    assert [(m, p) for m, p, _ in result.skipped] == [(EXPECTED_PLAYERS, "roblox"), (PROJECTION_3H, "steam")]
-    assert [(r.model, r.platform) for r in result.results] == [(PROJECTION_3H, "roblox")]
+    result = train_run(_data(), E, {"roblox": TRAIN_DAYS, "steam": TRAIN_DAYS}, "retrain", numpy_fit, min_rows=600)
+    # data from 5 Nov 05:00: the trend score cold start and the 24 h projection reference both leave
+    # 19 + 72 = 91 rows per game: 8 Roblox games 728 rows, 6 Steam games 546
+    assert [(m, p) for m, p, _ in result.skipped] == [(PROJECTION_3H, "steam")]
+    assert [(r.model, r.platform) for r in result.results] == [(EXPECTED_PLAYERS, "roblox"), (PROJECTION_3H, "roblox")]
 
 
 def test_train_run_rejects_training_days_not_before_e():

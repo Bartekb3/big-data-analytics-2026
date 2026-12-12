@@ -80,9 +80,9 @@ def test_incomplete_data_is_an_error_and_keeps_the_old_file(tmp_path):
 def test_a_pair_that_cannot_be_fitted_is_an_error(tmp_path):
     hourly, buckets, games = dataset()
     steam_ids = {r["id"] for r in hourly if r["platform"] == "steam"}
-    hourly = [r for r in hourly if r["platform"] == "roblox" or r["id"] == min(steam_ids)]  # 1 Steam game: 96 rows
+    hourly = [r for r in hourly if r["platform"] == "roblox" or r["id"] == min(steam_ids)]  # 1 Steam game: 91 rows
     write_files(tmp_path / "derived", hourly, buckets, games)
-    with pytest.raises(BootstrapError, match="projection_3h/steam: 96 training rows"):
+    with pytest.raises(BootstrapError, match="projection_3h/steam: 91 training rows"):
         run(tmp_path / "derived", tmp_path / "bootstrap.json", numpy_fit, TRAIN_DAYS, E)
 
 

@@ -182,7 +182,7 @@ Semantics of derived fields. Speed and batch must compute them identically (shar
 - **Known limitation (`new_visits` live):** speed computes deltas in arrival order. A bucket that arrives after a later bucket of the same game (replay, restart; events of one game share a Kafka partition, so this does not happen in normal operation) makes the live value too high, and observations with equal `observed_at` are resolved by arrival order in speed. The hourly value from batch is authoritative.
 - **Model prediction**: `intercept + sum(coeffs[f] * x[f])` over the features of the document, with the `model_coeffs` document of the model and platform chosen by the [model selection rule](#model_coeffs). A feature without a coefficient contributes 0 (reference levels, a genre unseen in training). Features: [Model features](#model-features).
 - **Trend score** (Roblox): `players / max(1, exp(prediction) - 1)`, with the `expected_players` model. Above/below 1 means above/below expected activity, not rising/falling; growth gives direction. Steam games have no trend score. Absent when: there is no valid `expected_players` model (see [model selection](#model_coeffs)); the document has no `players`; `games` has no `created` for the game; or the game has fewer than 24 `game_metrics_hourly` documents with `players` in the 7 days before the document's hour (cold start).
-- **Projection** (`projection_3h`, both platforms): `max(0, exp(prediction) - 1)`, with the `projection_3h` model of the platform. Absent when: there is no valid model for the platform (see [model selection](#model_coeffs)); the document has no `players`; or fewer than 2 of the 3 level references (1 h, 2 h, 3 h before) exist. The dashboard shows `projection_3h` of the latest 5-minute document.
+- **Projection** (`projection_3h`, both platforms): `max(0, exp(prediction) - 1)`, with the `projection_3h` model of the platform. Absent when: there is no valid model for the platform (see [model selection](#model_coeffs)); the document has no `players`; or one of the two reference points (24 h and 21 h before, see [model features](#model-features)) is missing or has zero players (as for growth: a false zero of the API would blow the prediction up). A current count of zero is valid. The dashboard shows `projection_3h` of the latest 5-minute document.
 - **Saturation**: the number of matched Roblox games of a Steam game and their total latest players (see [dashboard](../dashboard/README.md#matched-games)).
 
 ### Model features
@@ -192,12 +192,15 @@ Feature names used in `model_coeffs.coeffs` and `preprocessing.features`, and ho
 | model | feature | value |
 |---|---|---|
 | `expected_players` | `hour_1` .. `hour_23` | UTC hour of `ts` |
+| | `weekend` | 1 when the UTC date of `ts` is a Saturday or Sunday (weekdays are the reference) |
 | | `genre_<genre_l1>` | for each level in `preprocessing.genre_levels`; a game without `genre_l1` has all zeros |
 | | `age_days` | `(ts - created)` in days (double), from [`games`](#games) |
 | | `trailing_level` | mean of `log1p(players)` of the game's `game_metrics_hourly` documents with `players` and `hour_ts` in `[hour(ts) - 7 d, hour(ts))` |
 | | `like_ratio` | `up / (up + down)` of the latest `game_metrics_hourly` document in the same window that has `up` and `down` with `up + down > 0`; 0.5 when there is none |
 | `projection_3h` | `level` | `log1p(players)` of the document |
-| | `slope` | least-squares slope, per hour, of `log1p(players)` over the points at offsets 0, -1, -2, -3 h that exist; the point at -k h is the observation with `players` whose time is nearest to `ts - k h`, at most 15 minutes away (the growth reference rule); 5-minute documents for speed, hourly documents (exact hours) for training |
+| | `level_24h` | `log1p(players)` of the reference point at `ts - 24 h` (yesterday, same time as now) |
+| | `level_21h` | `log1p(players)` of the reference point at `ts - 21 h` (yesterday, same time as the target `ts + 3 h`) |
+| | | the reference point at `ts - k h` is the observation with `players` whose time is nearest to `ts - k h`, at most 15 minutes away (the growth reference rule); 5-minute documents for speed and evaluation, hourly documents (exact hours) for training |
 | | `target_hour_1` .. `target_hour_23` | UTC hour of `ts + 3 h` |
 
 Training targets: `expected_players` - `log1p(players)` of the row; `projection_3h` - `log1p(players)` at `ts + 3 h` (training: the hourly document of `hour_ts + 3 h`).

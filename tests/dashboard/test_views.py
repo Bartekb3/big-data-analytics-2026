@@ -212,12 +212,12 @@ def test_opportunities_without_data_time_are_empty():
 
 # ---------------------------------------------------------------- model health
 
-FEATURES = ["level", "slope"]
+FEATURES = ["level", "level_24h"]
 
 
 def coeffs(model, platform, source, trained_at, **fields):
     return {"model": model, "platform": platform, "source": source, "trained_at": trained_at,
-            "coeffs": {"level": 1.0, "slope": 0.5, "intercept": 0.1},
+            "coeffs": {"level": 1.0, "level_24h": 0.5, "intercept": 0.1},
             "preprocessing": {"features": FEATURES, "genre_levels": []}, **fields}
 
 

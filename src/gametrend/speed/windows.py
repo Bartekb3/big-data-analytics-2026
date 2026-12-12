@@ -3,7 +3,7 @@ pipelines built here, so the bounds are tested without MongoDB.
 
 `game_metrics` history: ranges are computed per game, then merged (all closed, touching ranges merged) into
 one query per platform. Reading a bit too much is harmless: the exact choice (predecessor `ts < first ts`,
-growth and level references +-15 min) is made by the pure functions afterwards.
+growth and projection references +-15 min) is made by the pure functions afterwards.
 
 `games` and `game_metrics_hourly` (trend score features, Roblox): one `find` and one aggregation. The
 aggregation keeps as little logic as possible in MQL (the window filter, `$ln`, `$top`): per game and target
@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 from bson.int64 import Int64
 
-from ..common.features import LEVEL_OFFSETS, TRAILING_WINDOW
+from ..common.features import REFERENCE_OFFSETS, TRAILING_WINDOW
 from ..common.metrics import BUCKET, GROWTH_HORIZONS, GROWTH_TOLERANCE, MAX_VISIT_GAP, Observation, hour_start
 
 # observed_at lies in [ts, ts + 5 min), so a document's ts can be up to 5 min before its observed_at
@@ -39,7 +39,7 @@ def growth_range(first: Observation, last: Observation, horizon: timedelta) -> R
 
 
 def level_range(first: Observation, last: Observation, hours: int) -> Range:
-    """`ts` range holding every slope reference `hours` before the buckets first..last: the observation
+    """`ts` range holding every projection reference `hours` before the buckets first..last: the observation
     nearest to `ts - k h` on `observed_at`, +-15 min, anchored on the bucket start `ts`."""
     k = hours * _HOUR
     return first.bucket - k - GROWTH_TOLERANCE - _TS_LAG, last.bucket - k + GROWTH_TOLERANCE
@@ -47,12 +47,12 @@ def level_range(first: Observation, last: Observation, hours: int) -> Range:
 
 def game_ranges(buckets: list[Observation]) -> list[Range]:
     """History ranges of one game; `buckets` are its micro-batch buckets in time order (latest_per_bucket).
-    The 1 h and 3 h level references also lie within the growth ranges; only the 2 h one adds reading."""
+    The 24 h projection reference lies almost entirely within the 24 h growth range; the 21 h one adds reading."""
     if not buckets:
         return []
     first, last = buckets[0], buckets[-1]
     ranges = [growth_range(first, last, h) for h in GROWTH_HORIZONS.values()]
-    ranges.extend(level_range(first, last, k) for k in LEVEL_OFFSETS)
+    ranges.extend(level_range(first, last, k) for k in REFERENCE_OFFSETS)
     if any(b.visits is not None for b in buckets):
         ranges.append(predecessor_range(first))
     return ranges

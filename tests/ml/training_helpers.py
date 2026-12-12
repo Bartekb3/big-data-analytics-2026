@@ -69,7 +69,7 @@ def dataset(seed: int = 3, first_hour: datetime = FIRST_HOUR, last_hour: datetim
                 hourly.append(row)
         h += H
     buckets = []
-    ts = datetime(2026, 11, 9, 2, 30, tzinfo=timezone.utc)
+    ts = datetime(2026, 11, 8, 23, 40, tzinfo=timezone.utc)  # read_ranges: start of E - 24 h - 20 min
     while ts <= last_hour + H:
         for (platform, gid), base in sorted(bases.items()):
             if rng.random() < 0.03:

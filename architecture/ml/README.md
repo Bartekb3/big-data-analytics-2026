@@ -16,13 +16,13 @@ Package D, see [owners](../README.md#owners).
 | +3 h projection model (per platform) | implemented | |
 | projection evaluation (`model_health`) | implemented | |
 | archive dataset (`build_dataset`) | implemented | the bootstrap's input and the EDA notebook's |
-| bootstrap training (script on the archive) | implemented | `infra/models/bootstrap.json` |
+| bootstrap training (script on the archive) | implemented | `infra/models/bootstrap.json`; results in [Bootstrap results](#bootstrap-results) |
 | daily retraining (batch step) | implemented | |
 
 ## Inputs
 
 - Bootstrap run: the [archive dataset](#archive-dataset), built from the collector raw archive ([collector § Raw record](../collector/README.md#raw-record)); players, votes and metadata (`genre_l1`, `created`) come from the recorded responses.
-- Daily retraining: [`game_metrics_hourly`](../contracts/mongodb-collections.md#game_metrics_hourly) (training and evaluation days), [`games`](../contracts/mongodb-collections.md#games) (`genre_l1`, `created`), [`game_metrics`](../contracts/mongodb-collections.md#game_metrics) (5-minute `players` of the evaluation day and the 3 h after it, for the projection evaluation).
+- Daily retraining: [`game_metrics_hourly`](../contracts/mongodb-collections.md#game_metrics_hourly) (training and evaluation days), [`games`](../contracts/mongodb-collections.md#games) (`genre_l1`, `created`), [`game_metrics`](../contracts/mongodb-collections.md#game_metrics) (5-minute `players` of the evaluation day, the 24 h before it (references) and the 3 h after it (targets), for the projection evaluation).
 
 ## Outputs
 
@@ -41,7 +41,7 @@ One training function (`train_run`) is used by both runs. Its input is hourly ro
 - The projection targets of the last hours of `E` lie in the 3 hours after it, so a run needs closed hours up to the end of `E` + 3 h.
 - The training days are complete days among the 6 days before `E` (at most 7 days in total), at least 2 (with `E`, at least 3 complete days).
 - The models are fitted on the training days and evaluated on `E`, which the fit never sees. The served model is this fit; there is no refit that includes `E`.
-- Input ranges (one function, `read_ranges`): hourly rows from the first training day - 7 d - 3 h (trailing window and slope references of the first training hour) to the end of `E` + 3 h; 5-minute buckets from the start of `E` - 21 h - 15 min ("same time yesterday" baseline and the reference tolerance) to the end of `E` + 3 h + 15 min.
+- Input ranges (one function, `read_ranges`): hourly rows from the first training day - 7 d (trailing window; it also covers the 24 h projection reference of the first training hour) to the end of `E` + 3 h; 5-minute buckets from the start of `E` - 24 h - 20 min (the 24 h reference with its 15 min tolerance on `observed_at`, which lies up to 5 min after `ts`; this also covers the "same time yesterday" baseline) to the end of `E` + 3 h + 15 min.
 - Per model and platform: fewer than `MIN_TRAIN_ROWS` training rows, a constant feature column (singular normal equations) or a numerical failure of the fit (`FitFailed`) gives no document for that pair; the other pairs go on. Any other error of the fit (Spark or Py4J down) fails the run.
 - Fit: Spark MLlib `LinearRegression`, intercept, `regParam = 0`, solver `normal` (ordinary least squares), on one partition so a repeated fit gives the same coefficients. The feature vectors are built by ml from the [common](../common/README.md) feature dictionaries in the order of `preprocessing.features`; Spark gets ready vectors, with no one-hot pipeline. The evaluation runs in plain Python with the common prediction on the stored coefficients, the code speed scores with.
 
@@ -88,17 +88,32 @@ Built once by hand (`python -m gametrend.ml.build_dataset`, [RUNNING.md](../RUNN
 
 ### Expected players model (Roblox only)
 
-- Target and features: [model features](../contracts/mongodb-collections.md#model-features) (context only: hour, genre, game age, trailing level, like ratio). The game's own recent growth is excluded, so the model is not circular; only earlier observations are used.
+- Target and features: [model features](../contracts/mongodb-collections.md#model-features) (context only: hour, weekend, genre, game age, trailing level, like ratio). The game's own recent growth is excluded, so the model is not circular; only earlier observations are used.
 - Genre levels: the `genre_l1` values of the training rows after every filter below, sorted; the first is the reference. A genre whose games all drop out gives no (empty) column. A genre unseen in training gets all zeros, like the reference.
+- Weekend instead of day of week: with day of week the evaluation day `E` is always a weekday the fit has never seen (training covers at most the 6 days before it); every window of 2 or more training days can hold weekdays and weekend days. A retraining window without a weekend day (or without a weekday) has a constant `weekend` column and gives no document, so the previous model stays (see [training runs](#training-runs)).
 - Training rows follow the same absence rules as the [trend score](../contracts/mongodb-collections.md#metric-definitions): a row without `created` or with fewer than 24 hourly documents in its trailing window is left out.
 - Evaluation: the fit is tested on `E` (R2, RMSE, sample count), stored as `r2`, `rmse`, `n_eval` in its `model_coeffs` document; scales as defined in the [contract](../contracts/mongodb-collections.md#model_coeffs).
 
 ### +3 h projection (one model per platform)
 
-- Target and features: [model features](../contracts/mongodb-collections.md#model-features) (current level, 3 h slope, target hour). Trained on hourly documents, applied to 5-minute documents: the slope uses points at whole-hour offsets in both cases, so the feature is the same up to the 15-minute reference tolerance.
-- Training rows need the target hour document and at least 2 of the 3 earlier points (hourly documents of exactly 1, 2, 3 h before), as in the [projection absence rules](../contracts/mongodb-collections.md#metric-definitions).
+- Target and features: [model features](../contracts/mongodb-collections.md#model-features) (current level, the level yesterday at the same time and at the target time, target hour). On the log scale the model can learn "now times yesterday's change over the next 3 h" (`level + level_21h - level_24h`); the earlier 3 h slope model lost to the "same time yesterday" baseline (Roblox MAE 754 against 541). Trained on hourly documents, applied to 5-minute documents: the references lie at whole-hour offsets in both cases, so the features are the same up to the 15-minute reference tolerance.
+- Training rows need the target hour document and both reference hour documents (exactly 24 h and 21 h before) with players above zero, as in the [projection absence rules](../contracts/mongodb-collections.md#metric-definitions). A game seen for less than a day has no projection.
 - Applied by the speed layer to every 5-minute document where [`projection_3h`](../contracts/mongodb-collections.md#game_metrics) is defined.
 - Evaluation (each training run, written to `model_health`): on `E`, the run applies the fitted coefficients itself, with the same feature function as speed, to every 5-minute bucket where a projection is defined (bootstrap: `buckets_5m` of the [archive dataset](#archive-dataset); retraining: `game_metrics`); the target is the actual `players` of the bucket at `ts + 3h`. It does not depend on speed having written `projection_3h`. The feature and projection function lives in [common](../common/README.md), shared by speed and ml. MAE in players against two baselines on exactly the same targets: **same as now** (`players` at `ts`) and **same time yesterday** (`players` at `ts + 3h - 24h`). Only targets where all three values exist are scored; `n` is the sample count.
+
+### Bootstrap results
+
+The run that produced the committed `infra/models/bootstrap.json` (training 6-9 Nov, `E` = 10 Nov). The numbers are in that file; this summary explains them.
+
+| model | metric | value |
+|---|---|---|
+| expected players (Roblox) | `r2` (log scale) / `rmse` (players) / `n_eval` | 0.956 / 8313 / 36333 |
+| projection, Roblox | MAE model / same as now / same time yesterday (`n`) | 452 / 872 / 555 (375447) |
+| projection, Steam | MAE model / same as now / same time yesterday (`n`) | 1553 / 5427 / 1303 (55602) |
+
+- Expected players: `trailing_level` carries the model (coefficient 1.00); `weekend` adds about 50 % (coefficient 0.40); genre, age and like ratio change little. Without `weekend` the same run gave `r2` 0.940.
+- Projection, Roblox: beats both baselines.
+- Projection, Steam: beats "same as now", loses to "same time yesterday". The loss comes from false zeros of the Steam API (many games report 0 players for a few minutes at once): about 2 % of the scored buckets have a false 0 now (the model then projects almost 0) and 1 % a false 0 as target, together about 28 % of the model's error. On buckets with neither, the model and "same time yesterday" are level (MAE 1145 against 1177). A zero reference no longer enters the features (it multiplied the projection by thousands); current and target zeros are a data-quality issue left open, see [Open questions](#open-questions).
 
 ## Code map
 
@@ -127,4 +142,4 @@ Commands: [RUNNING.md](../RUNNING.md#running-tests). `tests/ml/`, no network, no
 
 ## Open questions
 
-None.
+- Steam false zeros: treat a Steam `players` of 0 as missing unless the game reports 0 for the whole hour. This changes the [metric definitions](../contracts/mongodb-collections.md#metric-definitions) and the processing of every area that reads `players` (speed, batch), not the models.

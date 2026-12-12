@@ -14,10 +14,10 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable
 
 from ..common.features import (EXPECTED_PLAYERS, MIN_TRAILING_HOURS, MODEL_PAIRS, PROJECTION_3H,
-                               PROJECTION_HORIZON, TRAILING_WINDOW, HourlyHistory, HourlyPoint, ObservationRefs,
+                               PROJECTION_HORIZON, REFERENCE_OFFSETS, TRAILING_WINDOW, HourlyHistory, HourlyPoint, ObservationRefs,
                                expected_players_features, expected_players_names, hourly_refs, predict,
                                projection, projection_features, projection_names, to_players)
-from ..common.metrics import GROWTH_TOLERANCE, Observation, _check_ts
+from ..common.metrics import BUCKET, GROWTH_TOLERANCE, Observation, _check_ts
 from . import config
 
 HOUR = timedelta(hours=1)
@@ -25,6 +25,7 @@ DAY = timedelta(days=1)
 PLATFORMS = ("roblox", "steam")
 PAIRS = MODEL_PAIRS  # (model, platform) pairs of one run
 YESTERDAY = timedelta(hours=24)
+REFERENCE_SPAN = max(REFERENCE_OFFSETS) * HOUR  # oldest projection reference before ts
 
 Fit = Callable[[list[list[float]], list[float]], tuple[list[float], float]]
 
@@ -90,12 +91,13 @@ class Ranges:
 
 
 def read_ranges(train_from: date, e: date) -> Ranges:
-    """Hourly: the trailing window (7 d) and the slope references (3 h) of the first training hour up to
-    the projection targets of the last hour of E. Buckets (projection evaluation on E): the "same time
-    yesterday" baseline (ts + 3 h - 24 h) and the references (15 min tolerance) up to the targets."""
+    """Hourly: the trailing window (7 d) and the projection references (24 h) of the first training hour
+    up to the projection targets of the last hour of E. Buckets (projection evaluation on E): the oldest
+    reference (ts - 24 h, 15 min tolerance on `observed_at`, which lies up to 5 min after a bucket's `ts`;
+    it also covers the "same time yesterday" baseline at ts + 3 h - 24 h) up to the targets."""
     end = day_end(e) + PROJECTION_HORIZON
-    return Ranges(hourly_from=day_start(train_from) - TRAILING_WINDOW - PROJECTION_HORIZON, hourly_to=end,
-                  buckets_from=day_start(e) - YESTERDAY + PROJECTION_HORIZON - GROWTH_TOLERANCE,
+    return Ranges(hourly_from=day_start(train_from) - max(TRAILING_WINDOW, REFERENCE_SPAN), hourly_to=end,
+                  buckets_from=day_start(e) - REFERENCE_SPAN - GROWTH_TOLERANCE - BUCKET,
                   buckets_to=end + GROWTH_TOLERANCE)
 
 
@@ -165,7 +167,7 @@ def expected_rows(hists: dict[int, HourlyHistory], games: dict, days: set[date],
 
 
 def projection_rows(hists: dict[int, HourlyHistory], days: set[date]) -> list[Row]:
-    """Hourly rows with the target hour document (players) and at least 2 of the 3 earlier points."""
+    """Hourly rows with the target hour document (players) and both reference hour documents (players)."""
     rows = []
     for gid, hist in hists.items():
         for p in hist.points:

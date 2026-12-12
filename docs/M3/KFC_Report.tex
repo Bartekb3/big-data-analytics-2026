@@ -208,7 +208,7 @@ Both models are regressions trained on \ep{game\_metrics\_hourly} joined with \e
 \midrule\endhead
 Expected players (Roblox) & dependent: $y$ & $\log(1+\text{players})$ of the game in the hour\\
  & hour of day & UTC hour of the observation, one-hot encoded\\
- & day of week & one-hot encoded\\
+ & weekend & 1 on Saturday and Sunday (UTC), else 0\\
  & genre & \ep{genre\_l1}, one-hot encoded on the training rows; an unseen genre becomes all zeros\\
  & game age & days since \ep{created}\\
  & trailing level & mean of $\log(1+\text{players})$ over the earlier history of the game (at most 7 days), earlier observations only\\
@@ -216,7 +216,8 @@ Expected players (Roblox) & dependent: $y$ & $\log(1+\text{players})$ of the gam
 \midrule
 +3\,h projection (per platform) & dependent: $y_{t+3h}$ & $\log(1+\text{players})$ three hours after the current observation\\
  & current level & $\log(1+\text{players})$ now\\
- & slope & least-squares slope of $\log(1+\text{players})$ over the last 3\,h (at least 3 observations)\\
+ & level yesterday & $\log(1+\text{players})$ 24\,h ago (same time as now)\\
+ & level yesterday at target & $\log(1+\text{players})$ 21\,h ago (same time as the target)\\
  & target hour & UTC hour of day of the target time, one-hot encoded\\
 \bottomrule
 \end{longtable}}

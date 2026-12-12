@@ -11,130 +11,133 @@
       },
       "coeffs": {
         "hour_1": {
-          "$numberDouble": "-0.007033992225626203"
+          "$numberDouble": "-0.006983226114786313"
         },
         "hour_2": {
-          "$numberDouble": "-0.05893114005198835"
+          "$numberDouble": "-0.058850816607981395"
         },
         "hour_3": {
-          "$numberDouble": "-0.13237512047875752"
+          "$numberDouble": "-0.1324257383271666"
         },
         "hour_4": {
-          "$numberDouble": "-0.21451747039226526"
+          "$numberDouble": "-0.21441741796865765"
         },
         "hour_5": {
-          "$numberDouble": "-0.2823881759423072"
+          "$numberDouble": "-0.28239794366584153"
         },
         "hour_6": {
-          "$numberDouble": "-0.32105745606623287"
+          "$numberDouble": "-0.32146724171461355"
         },
         "hour_7": {
-          "$numberDouble": "-0.3340058760586846"
+          "$numberDouble": "-0.3352730610080548"
         },
         "hour_8": {
-          "$numberDouble": "-0.3380242735715133"
+          "$numberDouble": "-0.3392929184495459"
         },
         "hour_9": {
-          "$numberDouble": "-0.2955367117462273"
+          "$numberDouble": "-0.29680669006523663"
         },
         "hour_10": {
-          "$numberDouble": "-0.24918961664466327"
+          "$numberDouble": "-0.2504398092631183"
         },
         "hour_11": {
-          "$numberDouble": "-0.135419621224216"
+          "$numberDouble": "-0.1370720247961822"
         },
         "hour_12": {
-          "$numberDouble": "-0.02431504824906394"
+          "$numberDouble": "-0.02621221467720528"
         },
         "hour_13": {
-          "$numberDouble": "0.053332853645529844"
+          "$numberDouble": "0.05140228878643075"
         },
         "hour_14": {
-          "$numberDouble": "0.08512959498824325"
+          "$numberDouble": "0.08351911791917947"
         },
         "hour_15": {
-          "$numberDouble": "0.10614044788904728"
+          "$numberDouble": "0.10472382871067092"
         },
         "hour_16": {
-          "$numberDouble": "0.14325808305030488"
+          "$numberDouble": "0.14173643938299477"
         },
         "hour_17": {
-          "$numberDouble": "0.13899327058060593"
+          "$numberDouble": "0.1376272811154861"
         },
         "hour_18": {
-          "$numberDouble": "0.11203420672178956"
+          "$numberDouble": "0.11105393175359594"
         },
         "hour_19": {
-          "$numberDouble": "0.08275984640225714"
+          "$numberDouble": "0.13921865601886627"
         },
         "hour_20": {
-          "$numberDouble": "0.025378448318268024"
+          "$numberDouble": "0.08218585690374455"
         },
         "hour_21": {
-          "$numberDouble": "-0.028595013318932463"
+          "$numberDouble": "0.028069073337536696"
         },
         "hour_22": {
-          "$numberDouble": "-0.06200758302268631"
+          "$numberDouble": "-0.004585594644289307"
         },
         "hour_23": {
-          "$numberDouble": "-0.06440210881503408"
+          "$numberDouble": "-0.0072787162664458265"
+        },
+        "weekend": {
+          "$numberDouble": "0.4034603882388906"
         },
         "genre_Adventure": {
-          "$numberDouble": "-0.01327598074158718"
+          "$numberDouble": "-0.01816539161025056"
         },
         "genre_Education": {
-          "$numberDouble": "-0.02558083301495066"
+          "$numberDouble": "-0.03540384353305794"
         },
         "genre_Entertainment": {
-          "$numberDouble": "-0.006312262946051964"
+          "$numberDouble": "-0.014312533886911335"
         },
         "genre_Obby & Platformer": {
-          "$numberDouble": "-0.010797416841413844"
+          "$numberDouble": "-0.014286355547470361"
         },
         "genre_Party & Casual": {
-          "$numberDouble": "-0.030750625894352904"
+          "$numberDouble": "-0.03721376924548137"
         },
         "genre_Puzzle": {
-          "$numberDouble": "-0.032432218810870175"
+          "$numberDouble": "-0.03805767710408336"
         },
         "genre_RPG": {
-          "$numberDouble": "-0.07949060688000568"
+          "$numberDouble": "-0.07522731649946457"
         },
         "genre_Roleplay & Avatar Sim": {
-          "$numberDouble": "0.01367165915722919"
+          "$numberDouble": "0.009334993222395952"
         },
         "genre_Shooter": {
-          "$numberDouble": "-0.05431297640302607"
+          "$numberDouble": "-0.05819820722888273"
         },
         "genre_Shopping": {
-          "$numberDouble": "-0.04261784694680576"
+          "$numberDouble": "-0.044248644637179944"
         },
         "genre_Simulation": {
-          "$numberDouble": "-0.04360400139903742"
+          "$numberDouble": "-0.04303783384834929"
         },
         "genre_Social": {
-          "$numberDouble": "-0.010694989952736171"
+          "$numberDouble": "-0.020593053935114777"
         },
         "genre_Sports & Racing": {
-          "$numberDouble": "-0.0008957197418917095"
+          "$numberDouble": "-0.004025388370903515"
         },
         "genre_Strategy": {
-          "$numberDouble": "-0.045784654352663344"
+          "$numberDouble": "-0.04827681636120022"
         },
         "genre_Survival": {
-          "$numberDouble": "-0.013079214664067572"
+          "$numberDouble": "-0.010930504525069629"
         },
         "age_days": {
-          "$numberDouble": "6.942654412234722e-08"
+          "$numberDouble": "3.3341165175739905e-08"
         },
         "trailing_level": {
-          "$numberDouble": "1.0018241762505953"
+          "$numberDouble": "1.0013735971501374"
         },
         "like_ratio": {
-          "$numberDouble": "0.1452519493392518"
+          "$numberDouble": "0.136456643566655"
         },
         "intercept": {
-          "$numberDouble": "-0.020427216171516795"
+          "$numberDouble": "-0.26778568289328264"
         }
       },
       "preprocessing": {
@@ -162,6 +165,7 @@
           "hour_21",
           "hour_22",
           "hour_23",
+          "weekend",
           "genre_Adventure",
           "genre_Education",
           "genre_Entertainment",
@@ -211,13 +215,13 @@
         }
       },
       "rmse": {
-        "$numberDouble": "10065.328700455691"
+        "$numberDouble": "8313.172226466138"
       },
       "n_eval": {
         "$numberInt": "36333"
       },
       "r2": {
-        "$numberDouble": "0.9398792844623562"
+        "$numberDouble": "0.9563452721318144"
       }
     },
     {
@@ -231,88 +235,92 @@
       },
       "coeffs": {
         "level": {
-          "$numberDouble": "0.9871926763579021"
+          "$numberDouble": "0.7780686124277414"
         },
-        "slope": {
-          "$numberDouble": "0.05452761419908434"
+        "level_24h": {
+          "$numberDouble": "-0.37390302234044864"
+        },
+        "level_21h": {
+          "$numberDouble": "0.5941526101933964"
         },
         "target_hour_1": {
-          "$numberDouble": "0.018000265951211552"
+          "$numberDouble": "0.0060623920324208574"
         },
         "target_hour_2": {
-          "$numberDouble": "-0.04193051602136235"
+          "$numberDouble": "-0.028442207365679303"
         },
         "target_hour_3": {
-          "$numberDouble": "-0.10659100298940805"
+          "$numberDouble": "-0.04771742882732491"
         },
         "target_hour_4": {
-          "$numberDouble": "-0.18690159398087824"
+          "$numberDouble": "-0.07535543703610023"
         },
         "target_hour_5": {
-          "$numberDouble": "-0.19126649989094419"
+          "$numberDouble": "-0.09277445491659886"
         },
         "target_hour_6": {
-          "$numberDouble": "-0.1521940695251409"
+          "$numberDouble": "-0.08780790080632941"
         },
         "target_hour_7": {
-          "$numberDouble": "-0.075791731288185"
+          "$numberDouble": "-0.06773110122320973"
         },
         "target_hour_8": {
-          "$numberDouble": "-0.020979154977900257"
+          "$numberDouble": "-0.04397619077038736"
         },
         "target_hour_9": {
-          "$numberDouble": "0.06773756489303334"
+          "$numberDouble": "-0.005167021124839449"
         },
         "target_hour_10": {
-          "$numberDouble": "0.13221711229670796"
+          "$numberDouble": "0.019639556934365004"
         },
         "target_hour_11": {
-          "$numberDouble": "0.2607881603984715"
+          "$numberDouble": "0.07928599527751692"
         },
         "target_hour_12": {
-          "$numberDouble": "0.32417769087346704"
+          "$numberDouble": "0.1082229631139565"
         },
         "target_hour_13": {
-          "$numberDouble": "0.3492913189444031"
+          "$numberDouble": "0.12393759336315369"
         },
         "target_hour_14": {
-          "$numberDouble": "0.25767665991600003"
+          "$numberDouble": "0.08341729511702632"
         },
         "target_hour_15": {
-          "$numberDouble": "0.16548527584053663"
+          "$numberDouble": "0.05494322307411015"
         },
         "target_hour_16": {
-          "$numberDouble": "0.12471679185065024"
+          "$numberDouble": "0.04628833614131198"
         },
         "target_hour_17": {
-          "$numberDouble": "0.09530804274621454"
+          "$numberDouble": "0.03574791443995111"
         },
         "target_hour_18": {
-          "$numberDouble": "0.05728968799842454"
+          "$numberDouble": "0.013200383097376492"
         },
         "target_hour_19": {
-          "$numberDouble": "-0.027022523078771177"
+          "$numberDouble": "-0.037661439140086385"
         },
         "target_hour_20": {
-          "$numberDouble": "-0.08069140691085806"
+          "$numberDouble": "-0.07758660168273072"
         },
         "target_hour_21": {
-          "$numberDouble": "-0.11217741166794881"
+          "$numberDouble": "-0.09028200600135486"
         },
         "target_hour_22": {
-          "$numberDouble": "-0.09244796956662048"
+          "$numberDouble": "-0.04637190133957631"
         },
         "target_hour_23": {
-          "$numberDouble": "-0.043407654719376625"
+          "$numberDouble": "-0.014004901589504983"
         },
         "intercept": {
-          "$numberDouble": "0.0531797221577344"
+          "$numberDouble": "-0.008170218887681522"
         }
       },
       "preprocessing": {
         "features": [
           "level",
-          "slope",
+          "level_24h",
+          "level_21h",
           "target_hour_1",
           "target_hour_2",
           "target_hour_3",
@@ -360,88 +368,92 @@
       },
       "coeffs": {
         "level": {
-          "$numberDouble": "0.9941490601593181"
+          "$numberDouble": "0.8822470120997575"
         },
-        "slope": {
-          "$numberDouble": "0.8550725164866578"
+        "level_24h": {
+          "$numberDouble": "-0.7259578106112874"
+        },
+        "level_21h": {
+          "$numberDouble": "0.8447501230820977"
         },
         "target_hour_1": {
-          "$numberDouble": "0.20444545910429834"
+          "$numberDouble": "0.0876737368230471"
         },
         "target_hour_2": {
-          "$numberDouble": "0.30329787823587934"
+          "$numberDouble": "0.09772808737426052"
         },
         "target_hour_3": {
-          "$numberDouble": "0.2807039831124465"
+          "$numberDouble": "0.07651499330399138"
         },
         "target_hour_4": {
-          "$numberDouble": "0.17516256253429222"
+          "$numberDouble": "0.06857020429282573"
         },
         "target_hour_5": {
-          "$numberDouble": "0.05841916964988472"
+          "$numberDouble": "0.06010118224721106"
         },
         "target_hour_6": {
-          "$numberDouble": "0.01905150727793463"
+          "$numberDouble": "0.05012450006871097"
         },
         "target_hour_7": {
-          "$numberDouble": "0.05709252384271626"
+          "$numberDouble": "0.05115524784669001"
         },
         "target_hour_8": {
-          "$numberDouble": "0.15901079391709294"
+          "$numberDouble": "0.06625204530947681"
         },
         "target_hour_9": {
-          "$numberDouble": "0.26808141655843576"
+          "$numberDouble": "0.08419813868789365"
         },
         "target_hour_10": {
-          "$numberDouble": "0.35114075630283287"
+          "$numberDouble": "0.09658589200301315"
         },
         "target_hour_11": {
-          "$numberDouble": "0.43395110431842293"
+          "$numberDouble": "0.12014120369934707"
         },
         "target_hour_12": {
-          "$numberDouble": "0.5003017861477909"
+          "$numberDouble": "0.13397950163657082"
         },
         "target_hour_13": {
-          "$numberDouble": "0.5183166705914366"
+          "$numberDouble": "0.1491320801540273"
         },
         "target_hour_14": {
-          "$numberDouble": "0.43106540486274025"
+          "$numberDouble": "0.12284624943604588"
         },
         "target_hour_15": {
-          "$numberDouble": "0.26665266773202717"
+          "$numberDouble": "0.09269406906535158"
         },
         "target_hour_16": {
-          "$numberDouble": "0.127747817511092"
+          "$numberDouble": "0.07481509705292956"
         },
         "target_hour_17": {
-          "$numberDouble": "0.07841763114699131"
+          "$numberDouble": "0.08442570162105582"
         },
         "target_hour_18": {
-          "$numberDouble": "0.12469136355615881"
+          "$numberDouble": "0.10208375504138249"
         },
         "target_hour_19": {
-          "$numberDouble": "0.1929774606910004"
+          "$numberDouble": "0.11129806258899487"
         },
         "target_hour_20": {
-          "$numberDouble": "0.20271508389233708"
+          "$numberDouble": "0.09332944331941095"
         },
         "target_hour_21": {
-          "$numberDouble": "0.14147209955582737"
+          "$numberDouble": "0.06714653144262468"
         },
         "target_hour_22": {
-          "$numberDouble": "0.043669045175818696"
+          "$numberDouble": "0.06875457557500055"
         },
         "target_hour_23": {
-          "$numberDouble": "-0.0018840778938983103"
+          "$numberDouble": "0.06035744324320527"
         },
         "intercept": {
-          "$numberDouble": "-0.16271691339062583"
+          "$numberDouble": "-0.10911390969388922"
         }
       },
       "preprocessing": {
         "features": [
           "level",
-          "slope",
+          "level_24h",
+          "level_21h",
           "target_hour_1",
           "target_hour_2",
           "target_hour_3",
@@ -489,16 +501,16 @@
         }
       },
       "mae_model": {
-        "$numberDouble": "753.9654327182893"
+        "$numberDouble": "451.9069099433792"
       },
       "mae_now": {
-        "$numberDouble": "846.8012447886236"
+        "$numberDouble": "872.2653530325185"
       },
       "mae_yesterday": {
-        "$numberDouble": "541.4965785642844"
+        "$numberDouble": "555.1679304935184"
       },
       "n": {
-        "$numberInt": "403924"
+        "$numberInt": "375447"
       }
     },
     {
@@ -510,16 +522,16 @@
         }
       },
       "mae_model": {
-        "$numberDouble": "6597.460637148738"
+        "$numberDouble": "1553.0271762904297"
       },
       "mae_now": {
-        "$numberDouble": "5376.372364686387"
+        "$numberDouble": "5427.350868673789"
       },
       "mae_yesterday": {
-        "$numberDouble": "1443.9192630145526"
+        "$numberDouble": "1302.6030718319485"
       },
       "n": {
-        "$numberInt": "60951"
+        "$numberInt": "55602"
       }
     }
   ]

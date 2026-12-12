@@ -73,11 +73,11 @@ def test_incomplete_evaluation_day_waits_and_warns_once():
 
 def test_a_skipped_pair_is_retried_and_does_not_block_the_others():
     models, log = FakeModels(), Log()
-    r = retrain_step(LAST_HOUR, models, _source(), numpy_fit, set(), min_rows=750, logger=log)
-    assert r.trained == [(PROJECTION_3H, "roblox")]
-    assert [(m, p) for m, p, _ in r.skipped] == [(EXPECTED_PLAYERS, "roblox"), (PROJECTION_3H, "steam")]
+    r = retrain_step(LAST_HOUR, models, _source(), numpy_fit, set(), min_rows=600, logger=log)
+    assert r.trained == [(EXPECTED_PLAYERS, "roblox"), (PROJECTION_3H, "roblox")]
+    assert [(m, p) for m, p, _ in r.skipped] == [(PROJECTION_3H, "steam")]
     r2 = retrain_step(LAST_HOUR, models, _source(), numpy_fit, set(), min_rows=500, logger=log)
-    assert r2.trained == [(EXPECTED_PLAYERS, "roblox"), (PROJECTION_3H, "steam")]
+    assert r2.trained == [(PROJECTION_3H, "steam")]
 
 
 def test_platform_days_rules():

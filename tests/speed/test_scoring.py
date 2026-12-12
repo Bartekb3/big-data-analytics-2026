@@ -144,8 +144,8 @@ def test_score_players_uses_each_games_own_history():
 # ------------------------------------------------------------------ model scores (trend score, projection)
 
 LEVELS = ["Action", "RPG"]
-PROJ = select_models([model_doc(coeffs={"level": 1.0, "slope": 0.5, "target_hour_15": 0.1})]).get("projection_3h",
-                                                                                                    "roblox")
+PROJ = select_models([model_doc(coeffs={"level": 1.0, "level_24h": -0.5, "level_21h": 0.5,
+                                         "target_hour_15": 0.1})]).get("projection_3h", "roblox")
 EXP = select_models([model_doc(model="expected_players", coeffs={"age_days": 0.01, "trailing_level": 0.8,
                                                                  "like_ratio": 0.3, "genre_RPG": 0.2, "hour_12": 0.1},
                                genre_levels=LEVELS)]).get("expected_players", "roblox")
@@ -158,25 +158,25 @@ def _history_hours(*hours_back, players=100, base=t("12:00")):
 
 
 def test_projection_uses_references_anchored_on_the_bucket_start():
-    hist = _history_hours(1, 2, 3)  # observed at 11:02, 10:02, 09:02
+    hist = _history_hours(24, 21, 2)  # observed at 12:02 and 15:02 the day before, 10:02 (not a reference)
     [u] = score_game(chosen_of(pe(t("12:04"), players=120)), hist, GameContext(projection=PROJ))
-    refs = {1: 101, 2: 102, 3: 103}
+    refs = {24: 124, 21: 121}
     expected = projection(predict(PROJ.coeffs, projection_features(t("12:00"), 120, refs)))
     assert u.scores == {"projection_3h": pytest.approx(expected)}
 
 
-def test_projection_absent_with_fewer_than_two_references_or_without_model():
-    [u] = score_game(chosen_of(pe(t("12:04"), players=120)), _history_hours(1), GameContext(projection=PROJ))
+def test_projection_absent_with_a_missing_reference_or_without_model():
+    [u] = score_game(chosen_of(pe(t("12:04"), players=120)), _history_hours(24), GameContext(projection=PROJ))
     assert u.scores == {}
-    [u] = score_game(chosen_of(pe(t("12:04"), players=120)), _history_hours(1, 2, 3), GameContext())
+    [u] = score_game(chosen_of(pe(t("12:04"), players=120)), _history_hours(24, 21), GameContext())
     assert u.scores == {}
 
 
 def test_projection_references_can_come_from_the_micro_batch():
-    evs = [pe(t("10:02"), players=80), pe(t("11:02"), players=90), pe(t("12:02"), players=100)]
+    evs = [pe(t("12:02", day=5), players=80), pe(t("15:02", day=5), players=90), pe(t("12:02"), players=100)]
     updates = score_game(chosen_of(*evs), [], GameContext(projection=PROJ))
     assert "projection_3h" not in updates[0].scores and "projection_3h" not in updates[1].scores
-    assert "projection_3h" in updates[2].scores  # refs at 1 h and 2 h from the earlier buckets
+    assert "projection_3h" in updates[2].scores  # refs at 24 h and 21 h from the earlier buckets
 
 
 def test_trend_score_with_the_common_features():
@@ -212,7 +212,7 @@ def test_no_players_gives_no_scores():
 
 def test_zero_players_is_scored():
     ctx = GameContext(expected=EXP, projection=PROJ, created=CREATED, trailing={t("12:00"): FULL})
-    [u] = score_game(chosen_of(pe(t("12:04"), players=0)), _history_hours(1, 2, 3), ctx)
+    [u] = score_game(chosen_of(pe(t("12:04"), players=0)), _history_hours(24, 21), ctx)
     assert u.scores["trend_score"] == 0.0 and u.scores["projection_3h"] >= 0.0
 
 

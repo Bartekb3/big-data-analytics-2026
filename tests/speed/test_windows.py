@@ -35,7 +35,7 @@ def test_references_at_both_tolerance_edges_lie_in_the_range():
 def test_game_ranges_steam_has_no_predecessor():
     roblox = game_ranges([Observation(t("12:03"), players=1, visits=5)])
     steam = game_ranges([Observation(t("12:03"), players=1)])
-    assert len(roblox) == 7 and len(steam) == 6  # 3 growth + 3 level references (+ predecessor)
+    assert len(roblox) == 6 and len(steam) == 5  # 3 growth + 2 projection references (+ predecessor)
     assert game_ranges([]) == []
 
 
@@ -47,10 +47,11 @@ def test_merge_normal_operation_gives_few_ranges():
         last = Observation(t(f"12:2{minute}"), players=1, visits=1)
         ranges += game_ranges([first, last])
     merged = merge_ranges(ranges)
-    # the 1 h and 3 h level references lie within the growth ranges; 1 h range and predecessor overlap
-    # -> 4 ranges (24 h, 3 h, 2 h level, 1 h + predecessor)
+    # the 24 h projection reference lies within the 24 h growth range; 1 h range and predecessor overlap
+    # -> 4 ranges (24 h, 21 h reference, 3 h, 1 h + predecessor)
     assert len(merged) == 4
-    assert merged[2] == (t("09:40"), t("10:35"))
+    assert merged[0] == (t("11:40", day=5), t("12:38", day=5))
+    assert merged[1] == (t("14:40", day=5), t("15:35", day=5))
     assert merged[-1] == (t("10:40"), t("12:00"))
 
 
@@ -83,7 +84,7 @@ def test_history_filter():
     assert history_filter("roblox", [1], []) is None
 
 
-# ------------------------------------------------------------------ level references, games, hourly pipeline
+# ------------------------------------------------------------------ projection references, games, hourly pipeline
 
 D7 = timedelta(days=7)
 
@@ -91,9 +92,9 @@ D7 = timedelta(days=7)
 def test_level_range_is_anchored_on_the_bucket_start():
     first = Observation(t("12:04:59"), players=1)
     last = Observation(t("12:27"), players=1)
-    start, end = level_range(first, last, 2)
-    assert (start, end) == (t("09:40"), t("10:40"))
-    for ref_observed_at in (t("09:45"), t("10:40")):  # bucket 12:00 - 2 h - 15 min .. bucket 12:25 - 2 h + 15 min
+    start, end = level_range(first, last, 21)
+    assert (start, end) == (t("14:40", day=5), t("15:40", day=5))
+    for ref_observed_at in (t("14:45", day=5), t("15:40", day=5)):  # bucket 12:00 - 21 h - 15 min .. 12:25 - 21 h + 15 min
         assert start <= bucket_start(ref_observed_at) <= end
 
 

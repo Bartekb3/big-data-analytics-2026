@@ -119,7 +119,7 @@ def reduce_metas(events) -> list[MetaEvent]:
 
 def model_scores(bucket: datetime, players: int | None, refs: ObservationRefs, ctx: GameContext) -> dict:
     """`trend_score` and `projection_3h` of one bucket; a field is left out where the contract says absent
-    (no model, no `players`, no `created`, cold start, fewer than 2 level references)."""
+    (no model, no `players`, no `created`, cold start, a missing projection reference)."""
     out = {}
     if ctx.projection is not None:
         f = projection_features(bucket, players, refs.refs(bucket))
@@ -149,7 +149,7 @@ def score_game(chosen: list[tuple[Observation, PlayerEvent]], history,
     deltas = visit_deltas(buckets, previous)
     merged = latest_per_bucket(history + buckets)  # a newer version of a bucket wins
     gs = growths(buckets, merged)
-    refs = ObservationRefs(merged)  # slope references from the same history as growth
+    refs = ObservationRefs(merged)  # projection references from the same history as growth
     return [PlayerUpdate(e, o.bucket, new_visits=d, growths=g, scores=model_scores(o.bucket, o.players, refs, ctx))
             for (o, e), d, g in zip(chosen, deltas, gs)]
 

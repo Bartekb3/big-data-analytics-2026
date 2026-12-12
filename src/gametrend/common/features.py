@@ -25,8 +25,9 @@ TRAILING_WINDOW = timedelta(days=7)
 MIN_TRAILING_HOURS = 24          # cold start: fewer hourly documents with players -> no trend score
 NEUTRAL_LIKE_RATIO = 0.5         # like_ratio when the window has no usable votes
 PROJECTION_HORIZON = timedelta(hours=3)
-LEVEL_OFFSETS = (1, 2, 3)        # hours before ts of the slope's reference points
-MIN_LEVEL_REFS = 2               # of the 3 references, at least this many must exist
+# hours before ts of the projection's reference levels: yesterday now (24 h) and yesterday at the target
+# hour (24 h - 3 h); both must exist
+REFERENCE_OFFSETS = (24, 21)
 _HOUR = timedelta(hours=1)
 _DAY = timedelta(days=1)
 
@@ -42,13 +43,24 @@ def _hour_names(prefix: str) -> list[str]:
 
 def expected_players_names(genre_levels: list[str]) -> list[str]:
     """Feature names of the expected-players model, in the order of `preprocessing.features`."""
-    return _hour_names("hour") + [f"genre_{g}" for g in genre_levels[1:]] + ["age_days", "trailing_level",
-                                                                            "like_ratio"]
+    return _hour_names("hour") + ["weekend"] + [f"genre_{g}" for g in genre_levels[1:]] + ["age_days",
+                                                                                          "trailing_level",
+                                                                                          "like_ratio"]
+
+
+def is_weekend(ts: datetime) -> bool:
+    """Saturday or Sunday of the UTC date of `ts`."""
+    return _check_ts(ts).weekday() >= 5
 
 
 def projection_names() -> list[str]:
     """Feature names of the +3 h projection model, in the order of `preprocessing.features`."""
-    return ["level", "slope"] + _hour_names("target_hour")
+    return ["level"] + [reference_name(k) for k in REFERENCE_OFFSETS] + _hour_names("target_hour")
+
+
+def reference_name(hours: int) -> str:
+    """Feature name of the reference level `hours` before ts: level_24h, level_21h."""
+    return f"level_{hours}h"
 
 
 @dataclass(frozen=True)
@@ -142,6 +154,8 @@ def expected_players_features(ts: datetime, created: datetime | None, genre_l1: 
         return None
     created = _check_ts(created, "created")
     features = _hour_onehot("hour", ts)
+    if is_weekend(ts):
+        features["weekend"] = 1.0  # weekdays are the reference level
     if genre_l1 is not None and genre_l1 in genre_levels[1:]:
         features[f"genre_{genre_l1}"] = 1.0
     features["age_days"] = (ts - created) / _DAY
@@ -150,33 +164,21 @@ def expected_players_features(ts: datetime, created: datetime | None, genre_l1: 
     return features
 
 
-def least_squares_slope(points: list[tuple[float, float]]) -> float:
-    """Slope of the least-squares line through (x, y) points (at least two distinct x)."""
-    n = len(points)
-    mx = sum(x for x, _ in points) / n
-    my = sum(y for _, y in points) / n
-    sxx = sum((x - mx) ** 2 for x, _ in points)
-    if sxx == 0:
-        raise ValueError("slope needs at least two distinct x")
-    return sum((x - mx) * (y - my) for x, y in points) / sxx
-
-
 def projection_features(ts: datetime, players: int | None, refs: dict[int, int | None]) -> dict[str, float] | None:
     """Features of the +3 h projection at `ts`. `refs`: players of the reference point k hours before `ts`
-    (k in 1, 2, 3; None or missing when it does not exist). None when the projection is absent by the
-    contract (no `players`, or fewer than 2 of the 3 references)."""
+    (k in REFERENCE_OFFSETS; None or missing when it does not exist). None when the projection is absent by
+    the contract (no `players`, or a missing or zero reference: like a growth reference, a zero is not
+    used, since a false zero of the API would blow the prediction up)."""
     ts = _check_ts(ts)
     players = _check_count(players, "players")
     if players is None:
         return None
-    points = [(0.0, math.log1p(players))]
-    for k in LEVEL_OFFSETS:
+    features = {"level": math.log1p(players)}
+    for k in REFERENCE_OFFSETS:
         ref = _check_count(refs.get(k), f"refs[{k}]")
-        if ref is not None:
-            points.append((-float(k), math.log1p(ref)))
-    if len(points) - 1 < MIN_LEVEL_REFS:
-        return None
-    features = {"level": points[0][1], "slope": least_squares_slope(points)}
+        if ref is None or ref == 0:
+            return None
+        features[reference_name(k)] = math.log1p(ref)
     features.update(_hour_onehot("target_hour", ts + PROJECTION_HORIZON))
     return features
 
@@ -184,7 +186,7 @@ def projection_features(ts: datetime, players: int | None, refs: dict[int, int |
 def hourly_refs(history: HourlyHistory, hour_ts: datetime) -> dict[int, int | None]:
     """Training: the references are the hourly documents of exactly `hour_ts - k h`."""
     out = {}
-    for k in LEVEL_OFFSETS:
+    for k in REFERENCE_OFFSETS:
         p = history.at(hour_ts - k * _HOUR)
         out[k] = None if p is None else p.players
     return out
@@ -200,7 +202,7 @@ class ObservationRefs:
     def refs(self, ts: datetime) -> dict[int, int | None]:
         ts = _check_ts(ts)
         out = {}
-        for k in LEVEL_OFFSETS:
+        for k in REFERENCE_OFFSETS:
             obs: Observation | None = _nearest(self._index, ts - k * _HOUR, GROWTH_TOLERANCE)
             out[k] = None if obs is None else obs.players
         return out
