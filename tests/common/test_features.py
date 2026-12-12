@@ -3,10 +3,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from gametrend.common.features import (HourlyHistory, HourlyPoint, ObservationRefs, Trailing,
+from gametrend.common.features import (EXPECTED_PLAYERS, PROJECTION_3H, HourlyHistory, HourlyPoint,
+                                       InvalidModel, ObservationRefs, Trailing, check_model,
                                        expected_players_features, expected_players_names, hourly_refs,
                                        least_squares_slope, predict, projection, projection_features,
-                                       projection_names, to_players, trend_score)
+                                       projection_names, to_players, trailing_from_parts, trend_score)
 from gametrend.common.metrics import Observation
 
 H = timedelta(hours=1)
@@ -148,3 +149,69 @@ def test_trend_score_and_projection_formulas():
     assert projection(-5.0) == 0.0 and to_players(-1.0) == 0.0
     assert trend_score(30, math.log1p(10)) == pytest.approx(3.0)
     assert trend_score(3, math.log1p(0.2)) == pytest.approx(3.0)  # denominator at least 1
+
+
+# --- trailing from parts ---------------------------------------------------------------------------------
+
+def test_trailing_from_parts_divides_and_falls_back_to_neutral_votes():
+    assert trailing_from_parts(4, 8.0, 3, 1) == Trailing(4, 2.0, 0.75)
+    assert trailing_from_parts(4, 8.0, None, None).like_ratio == 0.5
+    assert trailing_from_parts(4, 8.0, 0, 0).like_ratio == 0.5          # up + down = 0: not usable
+    assert trailing_from_parts(4, 8.0, 5, None).like_ratio == 0.5
+    assert trailing_from_parts(0, None, None, None) == Trailing(0, None, 0.5)
+    assert trailing_from_parts(0, 0.0, 2, 2) == Trailing(0, None, 0.5)  # an empty $sum is 0, still no level
+
+
+def test_trailing_from_parts_rejects_bad_values():
+    for args in [(-1, None, None, None), (True, 1.0, None, None), (2, None, None, None), (2, float("nan"), None, None),
+                 (2, 1.0, 1.5, 1), (2, 1.0, 1, True)]:
+        with pytest.raises(ValueError):
+            trailing_from_parts(*args)
+
+
+def test_history_trailing_equals_trailing_from_its_parts():
+    h = HourlyHistory([HourlyPoint(t(8, 6), 5, up=8, down=2), HourlyPoint(t(8, 7), None, up=1, down=1),
+                       HourlyPoint(t(8, 8), 7, up=0, down=0), HourlyPoint(t(8, 9), 0)])
+    parts = trailing_from_parts(3, math.log1p(5) + math.log1p(7) + math.log1p(0), 1, 1)
+    assert h.trailing(t(8, 10, 30)) == parts
+
+
+# --- model check -----------------------------------------------------------------------------------------
+
+def _model(model=PROJECTION_3H, platform="roblox", features=None, coeffs=None, levels=None):
+    features = list(projection_names() if features is None else features)
+    doc = {"model": model, "platform": platform,
+           "coeffs": coeffs if coeffs is not None else {**{f: 0.1 for f in features}, "intercept": 1.0},
+           "preprocessing": {"features": features}}
+    if levels is not None:
+        doc["preprocessing"]["genre_levels"] = levels
+    return doc
+
+
+def test_check_model_accepts_documents_built_from_the_names():
+    check_model(_model())
+    check_model(_model(platform="steam"))
+    levels = ["Action", "RPG"]
+    check_model(_model(EXPECTED_PLAYERS, features=expected_players_names(levels), levels=levels))
+    check_model(_model(features=["level", "slope"]))  # a subset of the computed names is allowed
+
+
+@pytest.mark.parametrize("doc, match", [
+    (_model(EXPECTED_PLAYERS, platform="steam", features=["age_days"], levels=[]), "unknown model/platform"),
+    (_model(model="other"), "unknown model/platform"),
+    (_model(coeffs={"slope": 1.0, "intercept": 0.0}, features=["level", "slope"]), r"missing \['level'\]"),
+    (_model(coeffs={"level": 1.0, "slope": 1.0}, features=["level", "slope"]), r"missing \['intercept'\]"),
+    (_model(coeffs={"level": 1.0, "slope": 1.0, "x": 1.0, "intercept": 0.0}, features=["level", "slope"]),
+     r"extra \['x'\]"),
+    (_model(features=["level", "slope", "level"]), "duplicates"),
+    (_model(features=["level", "momentum"]), r"not computed for projection_3h: \['momentum'\]"),
+    (_model(EXPECTED_PLAYERS, features=["genre_RPG", "age_days"], levels=["RPG"]), r"\['genre_RPG'\]"),  # reference
+    (_model(EXPECTED_PLAYERS, features=["age_days"]), "genre_levels must be a list"),
+    (_model(coeffs={"level": float("nan"), "slope": 1.0, "intercept": 0.0}, features=["level", "slope"]),
+     "not finite numbers"),
+    (_model(coeffs={"level": "1", "slope": 1.0, "intercept": 0.0}, features=["level", "slope"]), "not finite numbers"),
+    ({"model": PROJECTION_3H, "platform": "roblox", "coeffs": {"intercept": 1.0}}, "must be objects"),
+])
+def test_check_model_rejects_documents_that_do_not_fit(doc, match):
+    with pytest.raises(InvalidModel, match=match):
+        check_model(doc)

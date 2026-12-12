@@ -13,8 +13,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Callable
 
-from ..common.features import (EXPECTED_PLAYERS, MIN_TRAILING_HOURS, PROJECTION_3H, PROJECTION_HORIZON,
-                               TRAILING_WINDOW, HourlyHistory, HourlyPoint, ObservationRefs,
+from ..common.features import (EXPECTED_PLAYERS, MIN_TRAILING_HOURS, MODEL_PAIRS, PROJECTION_3H,
+                               PROJECTION_HORIZON, TRAILING_WINDOW, HourlyHistory, HourlyPoint, ObservationRefs,
                                expected_players_features, expected_players_names, hourly_refs, predict,
                                projection, projection_features, projection_names, to_players)
 from ..common.metrics import GROWTH_TOLERANCE, Observation, _check_ts
@@ -23,8 +23,7 @@ from . import config
 HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
 PLATFORMS = ("roblox", "steam")
-# (model, platform) pairs of one run; Steam has no expected-players model
-PAIRS = ((EXPECTED_PLAYERS, "roblox"), (PROJECTION_3H, "roblox"), (PROJECTION_3H, "steam"))
+PAIRS = MODEL_PAIRS  # (model, platform) pairs of one run
 YESTERDAY = timedelta(hours=24)
 
 Fit = Callable[[list[list[float]], list[float]], tuple[list[float], float]]

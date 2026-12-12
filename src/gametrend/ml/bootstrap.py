@@ -15,6 +15,7 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from ..common.features import InvalidModel, check_model
 from . import config
 from .sources import FileSource, ManifestError
 from .training import (PLATFORMS, PROJECTION_HORIZON, RunResult, TrainingData, complete_days, day_end, day_start,
@@ -109,6 +110,11 @@ def run(data_dir: Path, out: Path, fit, train_days=config.BOOTSTRAP_TRAIN_DAYS,
     result = train_run(data, e, {p: train_days for p in PLATFORMS}, SOURCE, fit)
     if result.skipped:
         raise BootstrapError("; ".join(f"{m}/{p}: {why}" for m, p, why in result.skipped))
+    for r in result.results:
+        try:
+            check_model(r.coeffs)
+        except InvalidModel as exc:
+            raise BootstrapError(f"{r.model}/{r.platform}: {exc}") from exc
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".tmp")
     tmp.write_text(dumps(output_document(result)), encoding="utf-8")

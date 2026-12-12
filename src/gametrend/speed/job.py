@@ -15,8 +15,11 @@ from pymongo.errors import BulkWriteError
 from ..common.kafka_contract import TOPIC
 from .config import Settings, settings_from_env
 from .microbatch import format_report, process_batch
-from .windows import HISTORY_PROJECTION
-from .writes import GAME_METRICS, WriteFailed, summarize
+from .models import MODEL_COEFFS, MODEL_PROJECTION
+from .windows import GAMES_PROJECTION, HISTORY_PROJECTION
+from .writes import GAME_METRICS, GAMES, WriteFailed, summarize
+
+GAME_METRICS_HOURLY = "game_metrics_hourly"
 
 log = logging.getLogger(__name__)
 
@@ -25,8 +28,17 @@ class MongoStore:
     def __init__(self, db):
         self.db = db
 
+    def read_models(self) -> list[dict]:
+        return list(self.db[MODEL_COEFFS].find({}, MODEL_PROJECTION))
+
     def read_history(self, flt: dict) -> list[dict]:
         return list(self.db[GAME_METRICS].find(flt, HISTORY_PROJECTION))
+
+    def read_games(self, flt: dict) -> list[dict]:
+        return list(self.db[GAMES].find(flt, GAMES_PROJECTION))
+
+    def aggregate_hourly(self, pipeline: list[dict]) -> list[dict]:
+        return list(self.db[GAME_METRICS_HOURLY].aggregate(pipeline))
 
     def write(self, collection: str, ops: list) -> dict:
         if not ops:
@@ -47,6 +59,8 @@ def make_handler(store, process=process_batch, logger=log):
     def handle(df, batch_id):
         rows = df.select("topic", "value").collect()
         report = process(batch_id, [(r["topic"], r["value"]) for r in rows], store)
+        for reason in report.invalid_models:
+            logger.warning("model invalid: %s", reason)
         logger.info(format_report(report))
 
     return handle

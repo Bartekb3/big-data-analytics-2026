@@ -48,5 +48,6 @@ testpaths = ["tests"]
 addopts = "-m 'not live'"
 markers = [
     "spark: tests that start a local SparkSession (skip with -m 'not spark')",
+    "mongo: tests that need a real MongoDB (MONGO_URI; skipped without it, run with -m mongo)",
     "live: tests that call the real APIs; never run by default (run with -m live)",
 ]

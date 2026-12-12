@@ -84,3 +84,22 @@ def test_a_pair_that_cannot_be_fitted_is_an_error(tmp_path):
     write_files(tmp_path / "derived", hourly, buckets, games)
     with pytest.raises(BootstrapError, match="projection_3h/steam: 96 training rows"):
         run(tmp_path / "derived", tmp_path / "bootstrap.json", numpy_fit, TRAIN_DAYS, E)
+
+
+def test_a_model_that_does_not_fit_the_feature_functions_is_an_error_and_writes_nothing(tmp_path, monkeypatch):
+    import gametrend.ml.bootstrap as bootstrap
+
+    real = bootstrap.train_run
+
+    def broken_run(*args, **kwargs):
+        result = real(*args, **kwargs)
+        del result.results[1].coeffs["coeffs"]["level"]  # projection_3h/roblox without its level coefficient
+        return result
+
+    monkeypatch.setattr(bootstrap, "train_run", broken_run)
+    hourly, buckets, games = dataset()
+    write_files(tmp_path / "derived", hourly, buckets, games)
+    out = tmp_path / "bootstrap.json"
+    with pytest.raises(BootstrapError, match=r"projection_3h/roblox: .*missing \['level'\]"):
+        run(tmp_path / "derived", out, numpy_fit, TRAIN_DAYS, E)
+    assert not out.exists()

@@ -108,3 +108,18 @@ def test_an_infrastructure_error_of_the_fit_fails_the_step():
     with pytest.raises(RuntimeError):
         retrain_step(LAST_HOUR, models, _source(), spark_down, set())
     assert models.written == []
+
+
+def test_mongo_store_refuses_a_model_that_does_not_fit_before_touching_the_database():
+    import pytest
+
+    from gametrend.common.features import InvalidModel, projection_names
+    from gametrend.ml.retrain import MongoModelStore
+    from gametrend.ml.training import PairResult
+
+    features = projection_names()
+    coeffs = {"model": PROJECTION_3H, "platform": "steam", "source": "retrain", "trained_at": day_end(E),
+              "coeffs": {f: 0.0 for f in features}, "preprocessing": {"features": features}}  # no intercept
+    store = MongoModelStore(client=None, db=None)  # any database access would raise
+    with pytest.raises(InvalidModel, match="intercept"):
+        store.write(PairResult(PROJECTION_3H, "steam", coeffs))

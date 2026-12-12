@@ -18,7 +18,7 @@ Package C, see [owners](../README.md#owners).
 | batch cycle (loop service) | in-progress | sink, aggregates, retention |
 | tracked set rebuild (daily) | planned | |
 | daily jobs (matching, saturation) | planned | |
-| daily model retraining step | in-progress | training logic in [ml](../ml/README.md#training-runs); unit-tested, not yet run on a replay |
+| daily model retraining step | implemented | training logic in [ml](../ml/README.md#training-runs) |
 
 ## Inputs
 

@@ -59,7 +59,7 @@ Single source of truth for the design of GameTrend Radar. Start here, then open 
 | [speed/README.md](speed/README.md) | streaming metrics into MongoDB | in-progress |
 | [batch/README.md](batch/README.md) | Parquet sink, hourly aggregates, retention, tracked set | in-progress |
 | [matching/README.md](matching/README.md) | daily Steam -> Roblox clone matching | planned |
-| [ml/README.md](ml/README.md) | expected-players and +3 h projection models, archive dataset | in-progress |
+| [ml/README.md](ml/README.md) | expected-players and +3 h projection models, archive dataset | implemented |
 | [dashboard/README.md](dashboard/README.md) | Streamlit dashboard | planned |
 | [common/README.md](common/README.md) | shared metric logic and history reads | in-progress |
 | [infra/README.md](infra/README.md) | docker compose, Kafka, MongoDB, Spark image and deployment, volumes, memory limits | in-progress |

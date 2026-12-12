@@ -15,6 +15,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
+from ..common.features import check_model
 from . import config
 from .training import (PAIRS, PROJECTION_HORIZON, PairResult, complete_days, day_end, evaluation_day,
                        hours_by_platform, missing_hours, read_ranges, retrain_days, train_run)
@@ -114,8 +115,10 @@ class MongoModelStore:
         return self.db["model_coeffs"].find_one(key, {"_id": 1}) is not None
 
     def write(self, result: PairResult) -> None:
-        """The documents of one pair in one transaction; whole-document upserts on the unique keys."""
+        """The documents of one pair in one transaction; whole-document upserts on the unique keys.
+        A model that does not fit the common feature functions raises InvalidModel and is not written."""
         c = result.coeffs
+        check_model(c)
         coeffs_key = {k: c[k] for k in ("model", "platform", "source", "trained_at")}
 
         def txn(session):

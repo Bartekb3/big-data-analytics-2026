@@ -17,6 +17,8 @@ from .metrics import GROWTH_TOLERANCE, Observation, _check_count, _check_ts, _ne
 
 EXPECTED_PLAYERS = "expected_players"
 PROJECTION_3H = "projection_3h"
+# (model, platform) pairs that exist; Steam has no expected-players model (no trend score)
+MODEL_PAIRS = ((EXPECTED_PLAYERS, "roblox"), (PROJECTION_3H, "roblox"), (PROJECTION_3H, "steam"))
 
 # Values fixed by the contract (Model features, Metric definitions)
 TRAILING_WINDOW = timedelta(days=7)
@@ -74,6 +76,25 @@ class Trailing:
     like_ratio: float
 
 
+def trailing_from_parts(n_hours: int, level_sum: float | None, up: int | None, down: int | None) -> Trailing:
+    """`Trailing` from the raw parts of one window: the count of hourly documents with players, the sum of
+    their log1p(players), and `up` / `down` of the latest document with `up + down > 0` (None when there is
+    none). Used by `HourlyHistory.trailing` (ml) and on the parts of speed's MongoDB aggregation, so the
+    division, the neutral like ratio and the cold-start count are computed in one place."""
+    if isinstance(n_hours, bool) or not isinstance(n_hours, int) or n_hours < 0:
+        raise ValueError(f"n_hours must be a nonnegative int, got {n_hours!r}")
+    up, down = _check_count(up, "up"), _check_count(down, "down")
+    level = None
+    if n_hours > 0:
+        if isinstance(level_sum, bool) or not isinstance(level_sum, (int, float)) or not math.isfinite(level_sum):
+            raise ValueError(f"level_sum must be a finite number when n_hours > 0, got {level_sum!r}")
+        level = level_sum / n_hours
+    like = NEUTRAL_LIKE_RATIO
+    if up is not None and down is not None and up + down > 0:
+        like = up / (up + down)
+    return Trailing(n_hours, level, like)
+
+
 class HourlyHistory:
     """Hourly documents of one game, indexed by `hour_ts`."""
 
@@ -104,12 +125,12 @@ class HourlyHistory:
         lo, hi = bisect_left(self._times, end - TRAILING_WINDOW), bisect_left(self._times, end)
         window = self._points[lo:hi]
         levels = [math.log1p(p.players) for p in window if p.players is not None]
-        like = NEUTRAL_LIKE_RATIO
+        up = down = None
         for p in reversed(window):  # latest first
             if p.up is not None and p.down is not None and p.up + p.down > 0:
-                like = p.up / (p.up + p.down)
+                up, down = p.up, p.down
                 break
-        return Trailing(len(levels), sum(levels) / len(levels) if levels else None, like)
+        return trailing_from_parts(len(levels), sum(levels) if levels else None, up, down)
 
 
 def expected_players_features(ts: datetime, created: datetime | None, genre_l1: str | None,
@@ -183,6 +204,51 @@ class ObservationRefs:
             obs: Observation | None = _nearest(self._index, ts - k * _HOUR, GROWTH_TOLERANCE)
             out[k] = None if obs is None else obs.players
         return out
+
+
+class InvalidModel(ValueError):
+    """A `model_coeffs` document that does not fit the features computed here."""
+
+
+def _is_number(v) -> bool:
+    return not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+
+
+def _str_list(value, name: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise InvalidModel(f"{name} must be a list of strings, got {value!r}")
+    if len(set(value)) != len(value):
+        raise InvalidModel(f"{name} has duplicates")
+    return value
+
+
+def check_model(doc: dict) -> None:
+    """Raise InvalidModel unless the `model_coeffs` document fits these feature functions: a known
+    (model, platform); the keys of `coeffs` are exactly `preprocessing.features` plus `intercept`, all finite
+    numbers; `preprocessing.features` lies within the names computed here (for `expected_players`, with its
+    `preprocessing.genre_levels`). ml calls it before writing a model, speed after reading one."""
+    model, platform = doc.get("model"), doc.get("platform")
+    if (model, platform) not in MODEL_PAIRS:
+        raise InvalidModel(f"unknown model/platform {model!r}/{platform!r}")
+    coeffs, pre = doc.get("coeffs"), doc.get("preprocessing")
+    if not isinstance(coeffs, dict) or not isinstance(pre, dict):
+        raise InvalidModel("coeffs and preprocessing must be objects")
+    features = _str_list(pre.get("features"), "preprocessing.features")
+    if set(coeffs) != set(features) | {"intercept"} or "intercept" in features:
+        missing = sorted((set(features) | {"intercept"}) - set(coeffs))
+        extra = sorted(set(coeffs) - set(features) - {"intercept"})
+        raise InvalidModel(f"coeffs keys differ from preprocessing.features + intercept: "
+                           f"missing {missing}, extra {extra}")
+    bad = sorted(k for k, v in coeffs.items() if not _is_number(v))
+    if bad:
+        raise InvalidModel(f"coefficients that are not finite numbers: {bad}")
+    if model == EXPECTED_PLAYERS:
+        known = expected_players_names(_str_list(pre.get("genre_levels"), "preprocessing.genre_levels"))
+    else:
+        known = projection_names()
+    unknown = sorted(set(features) - set(known))
+    if unknown:
+        raise InvalidModel(f"features not computed for {model}: {unknown}")
 
 
 def predict(coeffs: dict[str, float], features: dict[str, float]) -> float:

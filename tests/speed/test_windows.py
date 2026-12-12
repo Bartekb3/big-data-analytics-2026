@@ -4,7 +4,8 @@ import pytest
 from bson.int64 import Int64
 
 from gametrend.common.metrics import Observation, bucket_start
-from gametrend.speed.windows import game_ranges, growth_range, history_filter, merge_ranges, predecessor_range
+from gametrend.speed.windows import (game_ranges, games_filter, growth_range, history_filter, level_range,
+                                     merge_ranges, predecessor_range, target_hours, trailing_pipeline)
 
 from .helpers import t
 
@@ -34,7 +35,7 @@ def test_references_at_both_tolerance_edges_lie_in_the_range():
 def test_game_ranges_steam_has_no_predecessor():
     roblox = game_ranges([Observation(t("12:03"), players=1, visits=5)])
     steam = game_ranges([Observation(t("12:03"), players=1)])
-    assert len(roblox) == 4 and len(steam) == 3
+    assert len(roblox) == 7 and len(steam) == 6  # 3 growth + 3 level references (+ predecessor)
     assert game_ranges([]) == []
 
 
@@ -46,8 +47,10 @@ def test_merge_normal_operation_gives_few_ranges():
         last = Observation(t(f"12:2{minute}"), players=1, visits=1)
         ranges += game_ranges([first, last])
     merged = merge_ranges(ranges)
-    # 1 h range and predecessor range overlap -> 3 ranges (24 h, 3 h, 1 h + predecessor)
-    assert len(merged) == 3
+    # the 1 h and 3 h level references lie within the growth ranges; 1 h range and predecessor overlap
+    # -> 4 ranges (24 h, 3 h, 2 h level, 1 h + predecessor)
+    assert len(merged) == 4
+    assert merged[2] == (t("09:40"), t("10:35"))
     assert merged[-1] == (t("10:40"), t("12:00"))
 
 
@@ -78,3 +81,42 @@ def test_history_filter():
     assert all(isinstance(i, Int64) for i in flt["id"]["$in"])
     assert history_filter("roblox", [], [(t("10:00"), t("10:10"))]) is None
     assert history_filter("roblox", [1], []) is None
+
+
+# ------------------------------------------------------------------ level references, games, hourly pipeline
+
+D7 = timedelta(days=7)
+
+
+def test_level_range_is_anchored_on_the_bucket_start():
+    first = Observation(t("12:04:59"), players=1)
+    last = Observation(t("12:27"), players=1)
+    start, end = level_range(first, last, 2)
+    assert (start, end) == (t("09:40"), t("10:40"))
+    for ref_observed_at in (t("09:45"), t("10:40")):  # bucket 12:00 - 2 h - 15 min .. bucket 12:25 - 2 h + 15 min
+        assert start <= bucket_start(ref_observed_at) <= end
+
+
+def test_games_filter():
+    assert games_filter({2: None, 1: None}) == {"platform": "roblox", "id": {"$in": [Int64(1), Int64(2)]}}
+    assert games_filter([]) is None
+
+
+def test_target_hours_are_the_distinct_hours_in_order():
+    assert target_hours([t("13:05"), t("12:55"), t("12:00"), t("13:00")]) == [t("12:00"), t("13:00")]
+
+
+def test_trailing_pipeline_bounds_come_from_python():
+    pipeline = trailing_pipeline({5: None, 3: None}, [t("13:05"), t("12:55")])
+    match = pipeline[0]["$match"]
+    assert match == {"platform": "roblox", "id": {"$in": [Int64(3), Int64(5)]},
+                     "hour_ts": {"$gte": t("12:00") - D7, "$lt": t("13:00")}}
+    windows = pipeline[1]["$project"]["target"]["$filter"]["input"]
+    assert windows == [{"h": t("12:00"), "lo": t("12:00") - D7}, {"h": t("13:00"), "lo": t("13:00") - D7}]
+    assert [list(stage)[0] for stage in pipeline] == ["$match", "$project", "$unwind", "$group"]
+    assert set(pipeline[3]["$group"]) == {"_id", "n_hours", "level_sum", "votes"}
+
+
+def test_trailing_pipeline_none_without_games_or_hours():
+    assert trailing_pipeline([], [t("12:00")]) is None
+    assert trailing_pipeline([1], []) is None

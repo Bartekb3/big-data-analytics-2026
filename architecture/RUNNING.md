@@ -13,7 +13,7 @@ How to set up, start and test the project **in its current state of implementati
 | batch (sink, hourly aggregates, retention) | yes (in Docker, profile `spark`); tracked set not yet | see [Running each area](#running-each-area) |
 | mock API | yes | see [Running each area](#running-each-area) (no Docker image yet) |
 | ml archive dataset and EDA notebook | yes (on this computer) | see [Running each area](#running-each-area) |
-| ml bootstrap training | yes (in the Spark image); daily retraining runs inside batch, not yet tried on a replay | see [Running each area](#running-each-area) |
+| ml bootstrap training, daily retraining | yes (bootstrap in the Spark image; retraining as a step of batch) | see [Running each area](#running-each-area) |
 | other areas | not yet | see the [index](README.md) |
 
 ## Prerequisites
@@ -113,7 +113,7 @@ docker run --rm -v gametrend_master-data:/data/master:ro -v "${PWD}/export:/out"
 
 | area | command | needs |
 |---|---|---|
-| ingestion | TBD | Kafka, MongoDB (`tracked_games`) |
+| ingestion | `uv run --env-file .env python -m gametrend.ingestion run` (options `--mode mock\|real`, `--mock-url`, `--kafka`, `--speed`, `--dry-run`; defaults from `.env`) | Kafka; mock mode: a running mock; real mode: MongoDB (`tracked_games`) |
 | speed | `docker compose --profile spark up -d speed`, log: `docker compose logs -f speed` | Kafka, MongoDB, Spark image; events in Kafka (ingestion) |
 | batch | `docker compose --profile spark up -d batch`, log: `docker compose logs -f batch` | Kafka, MongoDB, Spark image, `/data/master` volume; events in Kafka (ingestion) |
 | matching | TBD | MongoDB, mock API (Roblox search) |
@@ -152,6 +152,14 @@ Rules for tests (no network, no Docker, fixtures, markers) are in [AGENTS.md § 
 uv run pytest                          # all tests
 uv run pytest tests/<area>             # one area
 uv run pytest -m "not spark"           # skip tests that start a local SparkSession
+```
+
+`mongo`-marked tests need a real MongoDB and skip themselves without `MONGO_URI` (so the commands above skip them). Run them in the Spark container against the compose MongoDB, or from this computer:
+
+```
+docker compose up -d; docker compose wait mongo-init
+docker compose run --rm --no-deps speed pytest -m mongo
+$env:MONGO_URI="mongodb://127.0.0.1:27017/?directConnection=true"; uv run pytest -m mongo    # PowerShell, from this computer
 ```
 
 `uv run pytest` alone also collects the `spark`-marked tests, which fail on this computer without Java: use `-m "not spark"` here and run those tests in the Spark container (it uses the current `src/` and `tests/`; build the image first, see [Spark](#spark)):

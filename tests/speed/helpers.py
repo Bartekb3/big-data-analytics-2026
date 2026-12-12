@@ -50,19 +50,60 @@ def doc(at: datetime, players=None, visits=None, gid: int = 1, platform: str = "
 
 
 class FakeStore:
-    """Records reads and writes; answers history reads with the given documents (filtered by id only)."""
+    """Records reads and writes; answers history and `games` reads with the given documents (filtered by id
+    only), the models read with `models`, and the hourly aggregation with the given rows (it cannot run a
+    pipeline; the pipeline itself is tested on MongoDB with the `mongo` marker)."""
 
-    def __init__(self, docs=(), write_result=None):
+    def __init__(self, docs=(), write_result=None, models=(), games=(), hourly_rows=()):
         self.docs = list(docs)
+        self.models = list(models)
+        self.games = list(games)
+        self.hourly_rows = list(hourly_rows)
         self.filters = []
+        self.games_filters = []
+        self.pipelines = []
+        self.calls = []
         self.written = {}
         self.write_result = write_result or {"matched": 0, "modified": 0, "upserted": 0, "rejected": 0}
 
+    def read_models(self):
+        self.calls.append("models")
+        return list(self.models)
+
     def read_history(self, flt):
+        self.calls.append("history")
         self.filters.append(flt)
         ids = {int(i) for i in flt["id"]["$in"]}
         return [d for d in self.docs if d["platform"] == flt["platform"] and d["id"] in ids]
 
+    def read_games(self, flt):
+        self.calls.append("games")
+        self.games_filters.append(flt)
+        ids = {int(i) for i in flt["id"]["$in"]}
+        return [g for g in self.games if g["id"] in ids]
+
+    def aggregate_hourly(self, pipeline):
+        self.calls.append("hourly")
+        self.pipelines.append(pipeline)
+        return list(self.hourly_rows)
+
     def write(self, collection, ops):
         self.written[collection] = list(ops)
         return dict(self.write_result)
+
+
+def model_doc(model="projection_3h", platform="roblox", source="retrain", trained_at=None, coeffs=None,
+              genre_levels=None):
+    """A `model_coeffs` document that passes check_model: `coeffs` (without intercept: 0.0) define the features."""
+    coeffs = {"intercept": 0.0, **(coeffs or {})}
+    d = {"model": model, "platform": platform, "source": source, "trained_at": trained_at or t("00:00"),
+         "coeffs": coeffs, "preprocessing": {"features": [k for k in coeffs if k != "intercept"]}}
+    if model == "expected_players":
+        d["preprocessing"]["genre_levels"] = list(genre_levels or [])
+    return d
+
+
+def hourly_row(gid: int, hour: datetime, n_hours: int, level_sum: float, up=None, down=None, vote_at=None):
+    """One row as windows.trailing_pipeline returns it."""
+    return {"_id": {"id": gid, "hour": hour}, "n_hours": n_hours, "level_sum": level_sum,
+            "votes": {"at": vote_at, **({} if up is None else {"up": up}), **({} if down is None else {"down": down})}}

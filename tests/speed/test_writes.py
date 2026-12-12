@@ -21,7 +21,8 @@ def test_player_op_sets_present_and_unsets_absent_fields_of_its_group():
     assert flt == {"platform": "roblox", "id": 1, "ts": t("12:00"), "observed_at": {"$not": {"$gte": t("12:01")}}}
     assert doc["$set"] == {"observed_at": t("12:01"), "players": 10, "visits": 2**40, "favorites": 3,
                            "updated": t("00:00"), "growth_1h": 5.0}
-    assert doc["$unset"] == {"new_visits": "", "growth_3h": "", "growth_24h": ""}
+    assert doc["$unset"] == {"new_visits": "", "growth_3h": "", "growth_24h": "", "trend_score": "",
+                             "projection_3h": ""}
     # the vote fields belong to another group: never touched by a game event
     assert not set(VOTES_FIELDS) & (set(doc["$set"]) | set(doc["$unset"]))
 
@@ -40,7 +41,7 @@ def test_steam_player_op_has_only_steam_fields():
     e = pe(t("12:01"), players=0, platform="steam", gid=730)
     _, doc, _ = parts(player_op(PlayerUpdate(e, t("12:00"))))
     assert doc["$set"] == {"observed_at": t("12:01"), "players": 0}  # zero is kept, not unset
-    assert doc["$unset"] == {"growth_1h": "", "growth_3h": "", "growth_24h": ""}
+    assert doc["$unset"] == {"growth_1h": "", "growth_3h": "", "growth_24h": "", "projection_3h": ""}
 
 
 def test_votes_op_uses_its_own_guard_and_bucket():
@@ -79,3 +80,21 @@ def test_summarize_raises_on_other_errors():
         summarize(mixed)
     with pytest.raises(WriteFailed):
         summarize({"writeErrors": [], "writeConcernErrors": [{"code": 64, "errmsg": "timeout"}]})
+
+
+def test_model_scores_belong_to_the_player_group():
+    e = pe(t("12:01"), players=10, visits=5)
+    _, doc, _ = parts(player_op(PlayerUpdate(e, t("12:00"), scores={"trend_score": 1.5, "projection_3h": 12.0})))
+    assert doc["$set"]["trend_score"] == 1.5 and doc["$set"]["projection_3h"] == 12.0
+    # a newer observation without scores removes those of an older one
+    _, doc, _ = parts(player_op(PlayerUpdate(e, t("12:00"))))
+    assert {"trend_score", "projection_3h"} <= set(doc["$unset"])
+
+
+def test_steam_never_gets_a_trend_score():
+    e = pe(t("12:01"), players=10, platform="steam", gid=730)
+    with pytest.raises(ValueError, match="trend_score"):
+        guarded_upsert({}, "observed_at", t("12:01"), {"trend_score": 1.0}, ("players", "projection_3h"))
+    _, doc, _ = parts(player_op(PlayerUpdate(e, t("12:00"), scores={"projection_3h": 40.0, "trend_score": 2.0})))
+    assert doc["$set"]["projection_3h"] == 40.0 and "trend_score" not in doc["$set"]
+    assert "trend_score" not in doc.get("$unset", {})
