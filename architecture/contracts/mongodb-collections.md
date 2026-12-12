@@ -6,11 +6,11 @@ Database `gametrend` (deployment: see [infra](../infra/README.md#design--rules))
 
 | collection | writer | readers | retention |
 |---|---|---|---|
-| [`game_metrics`](#game_metrics) | speed (insert/update), batch (retention delete) | speed (history for growth and projection), batch (tracked-set ranking), dashboard, common history reads, ml (projection evaluation) | 14 days |
+| [`game_metrics`](#game_metrics) | speed (insert/update), batch (retention delete) | speed (history for growth and projection), batch (tracked-set ranking), dashboard, common history reads, ml (projection evaluation), matching (data time) | 14 days |
 | [`game_metrics_hourly`](#game_metrics_hourly) | batch | ml, speed (trend score features), dashboard, common history reads | whole project |
 | [`games`](#games) | speed (from `meta` events) | speed (trend score features), matching, ml, dashboard | whole project |
 | [`tracked_games`](#tracked_games) | batch (daily rebuild) | ingestion, matching | rebuilt daily |
-| [`bv_matches`](#bv_matches) | matching (daily rebuild) | batch (tracked set), dashboard | whole project |
+| [`bv_matches`](#bv_matches) | matching (rebuild per run) | batch (tracked set), dashboard | whole project |
 | [`model_coeffs`](#model_coeffs) | ml (daily retraining in batch); infra `mongo-init` (bootstrap model from the repository) | speed, dashboard (model quality) | whole project |
 | [`model_health`](#model_health) | ml (daily retraining in batch); infra `mongo-init` (bootstrap evaluation from the repository) | dashboard | whole project |
 | [`ingest_stats`](#ingest_stats) | ingestion | dashboard (health page) | TBD |
@@ -106,7 +106,7 @@ Steam -> Roblox "possible counterpart" pairs.
 | `confidence` | double | 0..1 match confidence |
 | `title_score` | double | 0..1 title similarity |
 | `desc_score` | double | 0..1 description similarity; absent when a description was empty |
-| `matched_at` | Date | time of the matching run that produced the pair |
+| `matched_at` | Date | data time of the latest matching run that produced the pair (the latest `observed_at` in `game_metrics`, not the wall clock) |
 
 ```js
 db.bv_matches.createIndex({ steam_id: 1, roblox_id: 1 }, { unique: true })

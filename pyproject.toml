@@ -26,9 +26,17 @@ eda = [
     "matplotlib>=3.8",
     "jupyter>=1.0",
 ]
+# clone matching (python -m gametrend.matching), on the host
+matching = [
+    "rapidfuzz>=3.0",
+    "scikit-learn>=1.4",
+]
 
 [dependency-groups]
 dev = [
+    # matching tests (same as the matching extra)
+    "rapidfuzz>=3.0",
+    "scikit-learn>=1.4",
     # same pandas/numpy as the Spark image, so host tests see the same behaviour
     "numpy>=1.24,<2",
     "pandas>=2.2,<2.3",

@@ -22,7 +22,7 @@ Single source of truth for the design of GameTrend Radar. Start here, then open 
         │                  [batch] hourly aggregates,         │
         │                  retention, tracked set ──► MongoDB: game_metrics_hourly, tracked_games
         │                                                     │
-        │                  [matching] daily clone matching ─► MongoDB: bv_matches
+        │                  [matching] clone matching ───────► MongoDB: bv_matches
         │                  [ml] bootstrap + daily training ─► MongoDB: model_coeffs, model_health
         │                                                     │
         └──────── tracked_games ◄─────────────────────────────┤
@@ -58,7 +58,7 @@ Single source of truth for the design of GameTrend Radar. Start here, then open 
 | [ingestion/README.md](ingestion/README.md) | Roblox and Steam producers | in-progress |
 | [speed/README.md](speed/README.md) | streaming metrics into MongoDB | in-progress |
 | [batch/README.md](batch/README.md) | Parquet sink, hourly aggregates, retention, tracked set | in-progress |
-| [matching/README.md](matching/README.md) | daily Steam -> Roblox clone matching | planned |
+| [matching/README.md](matching/README.md) | Steam -> Roblox clone matching, labelling export and evaluation | in-progress |
 | [ml/README.md](ml/README.md) | expected-players and +3 h projection models, archive dataset | implemented |
 | [dashboard/README.md](dashboard/README.md) | Streamlit dashboard | planned |
 | [common/README.md](common/README.md) | shared metric logic and history reads | in-progress |
