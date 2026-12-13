@@ -543,7 +543,7 @@ The Streamlit dashboard presents the results in four views (Figures~\ref{fig:sho
   \item \emph{Steam opportunities} lists Steam games released in the last 90 days with growth and saturation, that is the number of matched Roblox games and their total players. Untracked matched games are shown in grey with the single player count from the search.
   \item \emph{Health} shows the data time, the lag of each platform, the model in use per model and platform with its age and quality, and the projection MAE against both baselines for the bootstrap and the retrained model.
 \end{itemize}
-The core use case navigates through three screens: from \emph{Trending now} to the details of a Roblox game, from there to one of its possible Steam counterparts, and from the Steam game back to any tracked Roblox counterpart. Every table of possible Roblox counterparts shows two kinds of rows. A tracked game opens its full details. An untracked game is shown in grey, with the player count from the search result and a note that it is a single reading; it has no history. Saturation counts both kinds and states how many matched games are untracked and how many have no player count. A Roblox game without a Steam match shows its own metrics and \emph{No Steam match found}. The dashboard labels matches as \emph{possible counterparts}, since the heuristic does not verify copying, and reruns the live views every 60\,s.
+The core use case navigates through three screens: from \emph{Trending now} to the details of a Roblox game, from there to one of its possible Steam counterparts, and from the Steam game back to any tracked Roblox counterpart. Every table of possible Roblox counterparts shows two kinds of rows. A tracked game opens its full details. An untracked game is shown in grey, with the player count from the search result and a note that it is a single reading; it has no history. Saturation counts both kinds and states how many matched games are untracked and how many have no player count. A Roblox game without a Steam match shows its own metrics and \emph{No Steam match found}. The dashboard labels matches as \emph{possible counterparts}, since the heuristic does not verify copying, and reruns the live views every 5\,s.
 
 \begin{figure}[H]
 \centering
@@ -647,6 +647,8 @@ Batch layer (Parquet sink, hourly aggregates, retention, tracked set) & \own & S
 ML models and clone matching (MLlib, \ep{rapidfuzz}, TF--IDF) & S & \own & & S\\
 Serving and dashboard (MongoDB, Streamlit) & S & & & \own\\
 Compose, Spark image, integration, demo & S & S & S & \own\\
+Exploratory data analysis (notebooks, figures) & S & & \own & \\
+Documentation (report, presentation, test documentation) & \own & S & S & S\\
 \bottomrule
 \end{tabularx}\par}
 \end{minipage}

@@ -214,14 +214,26 @@
           "$numberLong": "1794182400000"
         }
       },
+      "mae": {
+        "$numberDouble": "1210.4399323776083"
+      },
       "rmse": {
         "$numberDouble": "8313.172226466138"
       },
-      "n_eval": {
-        "$numberInt": "36333"
-      },
       "r2": {
         "$numberDouble": "0.9563452721318144"
+      },
+      "mae_trailing": {
+        "$numberDouble": "1610.054052267645"
+      },
+      "rmse_trailing": {
+        "$numberDouble": "9093.309892338244"
+      },
+      "r2_trailing": {
+        "$numberDouble": "0.9340802854721022"
+      },
+      "n_eval": {
+        "$numberInt": "36333"
       }
     },
     {
