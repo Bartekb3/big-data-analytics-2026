@@ -22,7 +22,7 @@
 \pagestyle{plain}
 
 \newcommand{\ep}[1]{\texttt{\small #1}}
-\newcommand{\todo}[1]{\textbf{[TODO: #1]}}
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
 
 % grouped test case table: group, objective, steps, expected result, actual result
 \newenvironment{testgroups}[2]{%
@@ -47,7 +47,7 @@
 \vspace*{\fill}
 {\Huge\bfseries\color{kfcblue} GameTrend Radar\par}
 \vspace{0.4cm}
-{\Large Test documentation, Project Milestone 2\par}
+{\Large Test documentation, Project Milestone 3\par}
 \vspace{2.5cm}
 {\Large\bfseries Team KFC\par}
 \vspace{0.5cm}
@@ -61,103 +61,226 @@ Mi\l{}osz Choda\'n\par}
 
 %======================================================================
 \section{Scope}\label{sec:scope}
-We test the data acquisition modules (collector, mock API, producers) and the pre-processing modules (Kafka contract check, speed layer, Parquet sink and hourly aggregates of the batch layer). All tests are automated \ep{pytest} unit tests. They use no network and no Docker: API responses come from recorded payloads, Kafka, MongoDB and HTTP are replaced by fakes, and time comes from a fake clock. Tests that need a local Spark session run separately in the project's Spark container.
+We test the analytical module: the training and evaluation of both regression models, the live scoring of the trend score and the +3\,h projection in the speed layer, clone matching, the dashboard logic and the demo backfill. The tests of the data acquisition and pre-processing modules from Milestone~2 run again as regression tests (Section~\ref{sec:regression}).
 
-The tests ran on 21~Nov 2026 with \ep{pytest} 9.2.0 and Python 3.11.18: the unit tests on Windows 11 with \ep{uv run pytest -m "not spark and not live"}, the Spark tests in the Spark container (Linux) with \ep{docker compose --profile spark run --rm --no-deps speed pytest -m spark}. Each group in Sections~\ref{sec:functional} and~\ref{sec:quality} lists how many tests it holds and how many passed; Section~\ref{sec:results} holds the log.
+All tests are automated \ep{pytest} tests. Unit tests use no network and no Docker: API responses come from recorded payloads, Kafka, MongoDB and HTTP are replaced by fakes, the model fit by a least-squares stand-in, and time comes from a fake clock or from event timestamps. Three kinds of tests run separately: tests that need a local Spark session (\ep{spark}) in the project's Spark container, one test that needs a real MongoDB (\ep{mongo}) against the running stack, and five tests that call the live APIs (\ep{live}), which run only by hand. Besides the automated tests, Section~\ref{sec:model-quality} checks the quality of the models and of matching against fixed acceptance criteria.
+
+The tests ran on 13 December 2026 with \ep{pytest} 9.2.0 and Python 3.11.18: the unit tests on Windows 11 with \ep{uv run pytest -m "not spark and not live and not mongo"}, the Spark tests in the Spark container (Linux) with \ep{docker compose --profile spark run --rm --no-deps speed pytest -m spark}, and the MongoDB test with \ep{docker compose run --rm --no-deps speed pytest -m mongo}. Each group lists how many tests it holds and how many passed; Section~\ref{sec:results} holds the logs.
 
 %======================================================================
-\section{Functional tests}\label{sec:functional}
-\begin{testgroups}{Functional tests of the data acquisition and pre-processing modules.}{tab:functional}
-\multicolumn{5}{l}{\textit{Data acquisition}}\\
-Collector: HTTP and pacing & Requests respect the measured API limits; failures are retried and every attempt is archived & Send requests through the pacer on a fake clock; answer 429, 5xx, network errors and 404 & Request starts one interval apart; exponential back-off up to the cap; at most 6 retries; 404 final; every attempt one raw record & 19 / 19\\
-Collector: discovery and jobs & Jobs find the right games and poll them in batches & Run each job cycle against a fake HTTP session with recorded ranking, chart and store pages & IDs and clone candidates extracted; games polled in batches of 50; ID list merged and pruned after 7 days & 26 / 26\\
-Mock API: answers & The mock answers like the real API as of the replay time, including recorded errors & Poll a test archive at random rates; compare every answer with an independent oracle computed from the archive & Never an observation later than the replay time; stale data answered with \ep{503}; recorded error windows replayed; oracle agrees on every answer & 38 / 38\\
-Mock API: archive and polling plan & The archive is read in time order and the polling plan meets the 15\,s rule & Read hour files with merges, broken lines and late files; simulate polling at the recording rate & Records once and in order; every stream source requested at least every 15\,s; no repeats at the recording rate & 19 / 19\\
-Ingestion: parsing & Every API response becomes valid contract events & Parse the recorded response of every endpoint, in mock and live mode & Correct field mapping; \ep{ts} from \ep{\_mock.observed\_at} or request time; missing values left out; Steam 404 with \ep{result: 42} gives no event & 19 / 19\\
-Ingestion: HTTP client & Rate limiter and back-off of the producers & Send requests on a fake clock with 429, 5xx and network errors & Starts spaced by the interval; back-off doubles with jitter, capped; mock and real base URLs & 7 / 7\\
-Ingestion: producer loops & The producers send each observation once and drop what they must not send & Run the loops against fake answers: repeats, future timestamps, invalid items, failed delivery, ranking-list tokens & Only new observations sent; events later than \ep{X-Mock-Time} dropped and counted; invalid records counted; pages followed & 27 / 27\\
+\section{Functional tests of the analytical module}\label{sec:functional}
+\begin{testgroups}{Functional tests of the analytical module.}{tab:functional}
+\multicolumn{5}{l}{\textit{Model training (ml)}}\\
+Archive dataset & The bootstrap input holds the same hourly rows as the batch layer & Parse recorded responses of every feed; build the files in windows of 1--7\,h; interrupt a build & Events at request time; contract failures counted, not kept; windowed build equals one window; files and manifest match; no manifest after an interrupted build & 31 / 31\\
+Training runs & One run fits and evaluates every model and platform on the right days & Compute complete days, evaluation day $E$ and read ranges; build rows; fit with too few rows, constant columns and fit failures & $E$ needs 3\,h after it; cold-start rows left out; a pair that cannot be fitted is skipped and the others go on; infrastructure errors propagate & 21 / 21\\
+Bootstrap run & The shipped model file is written only from complete data & Run on manifests and data with gaps, missing hours after $E$, a missing manifest and a model that does not fit the feature functions & A 2\,h gap passes; a mostly missing day is an error; on any error nothing is written and the old file stays & 9 / 9\\
+Daily retraining & The batch step trains each pair once per evaluation day & Run the step on a fake MongoDB with no aggregates, an open $E$, existing models and a skipped pair & Waits for $E$ + 3\,h; trains only missing pairs; a skipped pair is retried; a model that does not fit is refused before any write & 10 / 10\\
+Spark fit & The MLlib fit is ordinary least squares and repeatable & Fit known linear data twice; pass a constant column and numerically failing data & Coefficients of the stand-in; identical on a repeat; failures recognised & Spark: 4 / 4\\
 \midrule
-\multicolumn{5}{l}{\textit{Pre-processing}}\\
-Contract check & Exactly the Kafka contract is accepted & Check valid events of every kind and events with missing, \ep{null}, mistyped or extra fields & Valid events pass, every deviation fails & 7 / 7\\
-Speed layer: parsing and history ranges & Kafka records become typed events; the right history is read & Parse records of both topics; compute MongoDB read ranges for normal and late events & Events built by ingestion parse without errors; \ep{sort} dropped; few, narrow history ranges & 17 / 17\\
-Speed layer: writes and micro-batch & A micro-batch ends as correct guarded upserts & Process a mixed micro-batch against a fake MongoDB; simulate rejected and failed writes; run the handler on a Spark DataFrame & One history query per platform; only fields of the event's group set; older writes rejected and counted; other errors stop the job & 16 / 16; Spark: 1 / 1\\
-Batch layer: Parquet sink & Events become rows of the master dataset & Convert events of every kind and invalid records to rows; run the sink twice on a local stream & Columns from the contract; invalid records dropped and counted; partitions by platform and date; second run writes only new records & 13 / 13; Spark: 2 / 2\\
-Batch layer: cycle and hour ranges & The batch cycle computes the right hours and isolates failures & Compute hour ranges for an empty collection, after a pause and with an open hour; fail single steps; invalid configuration & No gap after a pause; open hour skipped; a failing step does not stop the sink; invalid settings refused & 34 / 34\\
+\multicolumn{5}{l}{\textit{Live scoring (speed)}}\\
+Model selection & The speed layer uses the right model per model and platform & Choose from documents of both sources, later bootstraps, invalid and unordered documents & Latest retrain wins over a later bootstrap; an invalid chosen model counts as no model, without fallback & 6 / 6\\
+Trend score and projection & Every 5-minute document gets the scores of the contract & Score Roblox and Steam buckets with references from MongoDB and from the micro-batch, with and without a model, \ep{created} or history & Projection uses references anchored on the bucket start; trend score uses the trailing values of the bucket's hour; absent in every contract case; zero players scored & 15 / 15\\
+\midrule
+\multicolumn{5}{l}{\textit{Clone matching}}\\
+Candidates and search & Candidates and Roblox hits are read correctly & Select Steam games by release date; parse recorded search answers; answer 429, 503, non-JSON and network errors & Candidates of the 90 days before data time; duplicates and items without ID skipped; player count 0 kept; every failure raises & 21 / 21\\
+Scoring and thresholds & Confidence and thresholds follow the matching rules & Score recorded titles and descriptions; tracked hits created before the Steam release; candidates without description or hits & Title and description mixed for tracked hits, title alone otherwise; date rule drops older tracked hits; each group cut at its own threshold & 16 / 16\\
+Runs and storage & A run replaces \ep{bv\_matches} safely & Run with failed searches, no data time, no candidates and all-empty searches; rebuild with and without pairs & Pairs at or above threshold stored in one transaction; any failure aborts without writing; archive and MongoDB paths agree & 21 / 21\\
+Labelling and evaluation & The labelled sample and its estimates are reproducible & Draw the stratified sample twice in different input orders; evaluate labelled files with invalid rows and inconsistent bins & Same sample for the same seed; recall and precision weighted by bin size; invalid labels refused & 19 / 19\\
+\midrule
+\multicolumn{5}{l}{\textit{Dashboard logic}}\\
+Data time and freshness & Every view works in data time & Compute data time, lag and staleness for platforms with and without data & Data time is the latest platform; a platform without data is missing, not 0; missing shown as \emph{unavailable} & 8 / 8\\
+Trending now & Ranking, filters and tiles follow the view's rules & Rank Roblox and Steam games with missing scores and ties; filter by genre and player range; build summary tiles and live rows & Scored games first, then \ep{growth\_1h}; missing values last; ties by ID; filters change summary and tiles; missing players never counted as 0 & 11 / 11\\
+Game details & The chart and counterparts of one game are correct & Build chart rows, projection point and update markers; join tracked and untracked matched games & Projection 3\,h after the latest bucket; markers where \ep{updated} changes; untracked rows without details & 12 / 12\\
+Steam opportunities & Opportunities and saturation are correct & Compute saturation and opportunities with missing player counts and without data time & Recent Steam games by growth; saturation counts distinct games and never treats missing as 0 & 6 / 6\\
+Health & Models in use and their evaluation are shown correctly & Build model and health rows from documents of both sources, invalid models and missing evaluations & Selection rule of the speed layer; one row per predictor; baselines never marked as in use; training and evaluation days as data days & 9 / 9\\
+\midrule
+\multicolumn{5}{l}{\textit{Demo}}\\
+Backfill & MongoDB before $T_0$ equals what speed and batch would write & Backfill the same events in different windows; with and without a model; start on a database with data & Documents equal speed processing; window size changes nothing; a non-empty database refused; an invalid model warned and not used & 18 / 18\\
 \end{testgroups}
 
 %======================================================================
-\section{Quality tests of data transformations}\label{sec:quality}
-\begin{testgroups}{Quality tests of the data transformation processes.}{tab:quality}
-Metric functions & Buckets, visit deltas and growth follow the metric definitions & Compute them for ties, counter resets, gaps at 1\,h $\pm$ 1\,ms, zero and missing references, counters above $2^{31}$, chunked and whole sequences & Results independent of input order and chunking; no delta after a reset; growth absent for a zero reference; NaN and naive times rejected & 32 / 32\\
-Normalisation & Values from pandas never become false numbers & Convert NaN, \ep{pd.NA}, numpy scalars and nullable integer columns & Missing becomes absent, never 0; numbers exact & 4 / 4\\
-Speed scoring & Live metrics per game are correct and order-independent & Score games with many observations per bucket, exact ties, MongoDB history and newer bucket versions & One observation per bucket; newer version wins; each game uses its own history; current 0 gives $-100$\,\% & 16 / 16\\
-Hourly aggregates & Hourly documents are correct and unaffected by duplicates & Aggregate hours with peaks inside buckets, zero players, exact copies and the same key in 20 orders; run sink $\rightarrow$ Parquet $\rightarrow$ hourly on Spark & Peak over all observations; 0 kept, missing absent; copies change nothing; several hours equal one at a time & 19 / 19; Spark: 3 / 3\\
-Retention & Only data replaced by hourly aggregates is deleted & Compute cutoffs and sweep hours with and without hourly documents & Cutoff hour kept; games without an hourly document keep their 5-minute data; retention below 25\,h refused & 17 / 17\\
-Raw archive & The archive keeps responses unchanged & Rotate and compress hour files; read back plain and gzip files with a partial last line & Content identical after compression; partial line skipped; nothing overwritten & 7 / 7\\
+\section{Quality tests of the analytical transformations}\label{sec:quality}
+\begin{testgroups}{Quality tests of the analytical data transformations.}{tab:quality}
+Model features and prediction & Training and live scoring compute identical features & Compute both feature sets for known histories, unseen genres, hour 0, weekends, cold start and zero references; check model documents & Values match the definitions; trailing window excludes its own hour; absent where the contract says; a model that does not fit the feature functions is rejected & 32 / 32\\
+Shared history read & Charts and features read each hour once & Read hours with 5-minute and hourly documents, gaps and zero players & 5-minute documents win their hour; hourly used only without them; 0 kept, missing \ep{None}; no double counts & 12 / 12\\
+Same model from both runs & Bootstrap and retraining give the same documents for the same data and $E$ & Run training on archive files and on a fake MongoDB with the same data; repeat with the Spark fit & Identical \ep{model\_coeffs} and \ep{model\_health} documents & 1 / 1; Spark: 1 / 1\\
+Trailing aggregation & The MongoDB aggregation of speed equals the training values & Run the aggregation on a temporary database and compare with the training function & Equal trailing level and like ratio for every game and hour & MongoDB: 1 / 1\\
 \end{testgroups}
+
+%======================================================================
+\section{Quality of the models and of matching}\label{sec:model-quality}
+These checks evaluate the analytical results on data the models have never seen. The bootstrap models are trained on 6--9~Nov 2026 and evaluated on 10~Nov; matching is evaluated on 63 hand-labelled pairs. Every model is compared with simple baselines on exactly the same targets.
+
+{\footnotesize
+\begin{longtable}{L{2.6cm} L{4.4cm} L{4.6cm} L{3.4cm}}
+\caption{Acceptance checks of the models and of matching.}\label{tab:model-quality}\\
+\toprule
+\textbf{Check} & \textbf{Criterion} & \textbf{Measured} & \textbf{Result}\\
+\midrule\endfirsthead
+\toprule
+\textbf{Check} & \textbf{Criterion} & \textbf{Measured} & \textbf{Result}\\
+\midrule\endhead
+Expected players, Roblox & lower MAE and RMSE, higher $R^2$ than the ``trailing level'' baseline & MAE 1,210 vs 1,610; RMSE 8,313 vs 9,093; $R^2$ 0.956 vs 0.934 ($n$ = 36,333) & passed\\
++3\,h projection, Roblox & lower MAE than ``same as now'' and ``same time yesterday'' & MAE 452 vs 872 and 555 ($n$ = 375,447) & passed\\
++3\,h projection, Steam & lower MAE than ``same as now'' and ``same time yesterday'' & MAE 1,553 vs 5,427 and 1,303 ($n$ = 55,602) & failed against ``same time yesterday''; cause: false Steam zeros\\
+Clone matching, tracked & recall 1.00 on the labelled sample at the threshold in use (0.3) & recall 1.00, precision 1.00 & passed\\
+Clone matching, untracked & recall 1.00 on the labelled sample at the threshold in use (0.6) & recall 1.00, precision 0.13 & passed; precision low by design\\
+\bottomrule
+\end{longtable}}
+
+The failed Steam check is a known data-quality issue: false zeros of the Steam API cause about 28\,\% of the model's error, and on buckets without them the model and the baseline are level (MAE 1,145 against 1,177). The matching estimate rests on 10 positive pairs, so its uncertainty is large.
+
+%======================================================================
+\section{Regression tests of Milestone 2 modules}\label{sec:regression}
+The data acquisition and pre-processing tests of Milestone~2 run unchanged in scope; some groups gained tests with the changes since then.
+
+\begin{table}[H]
+\centering\footnotesize
+\begin{tabular}{l l r}
+\toprule
+\textbf{Group} & \textbf{Modules} & \textbf{Passed / tests}\\
+\midrule
+Data acquisition & collector, mock API, producers & 163 / 163\\
+Pre-processing: common & contract check, metric functions, normalisation, retention cutoff & 49 / 49\\
+Pre-processing: speed layer & parsing, history ranges, writes, micro-batch, bucket and growth scoring & 62 / 62; Spark: 1 / 1\\
+Pre-processing: batch layer & Parquet sink, hour ranges, cycle, hourly aggregates, retention & 82 / 82; Spark: 5 / 5\\
+\bottomrule
+\end{tabular}
+\caption{Regression tests of the data acquisition and pre-processing modules.}
+\label{tab:regression}
+\end{table}
 
 %======================================================================
 \section{Results}\label{sec:results}
-All 343 tests passed: 155 in data acquisition, 90 in pre-processing and 98 in quality tests. Of these, 337 are unit tests run on the host and 6 are Spark tests run in the Spark container. Five further tests call the live APIs and run only by hand.
+All 634 unit tests passed: 278 of the analytical module and 356 regression tests. All 11 Spark tests and the MongoDB test passed. Five further tests call the live APIs and run only by hand.
 
-The logs below are the \ep{pytest} output; in the first one each dot is one passed test. The verbose logs with every test name are stored in the repository in \ep{docs/M2/test-results/}.
+The logs below are the \ep{pytest} output; in the first one each dot is one passed test. The verbose logs with every test name are stored in the repository in \ep{docs/M3/test-results/}.
 
 \paragraph{Unit tests (host).}
-\begin{Verbatim}[fontsize=\scriptsize]
+\begin{Verbatim}[fontsize=\scriptsize,frame=single]
+$ uv run pytest -m "not spark and not live and not mongo"
 ============================= test session starts =============================
-collected 348 items / 11 deselected / 337 selected
+platform win32 -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: C:\Users\bartek\Desktop\sem9\big_data\big-data-analytics-2026
+configfile: pyproject.toml
+testpaths: tests
+plugins: anyio-4.16.0
+collected 651 items / 17 deselected / 634 selected
 
-tests\batch\test_archive.py .............                                [  3%]
-tests\batch\test_config.py ............                                  [  7%]
-tests\batch\test_hourly.py ...................                           [ 13%]
-tests\batch\test_hours.py ............                                   [ 16%]
-tests\batch\test_loop.py ..........                                      [ 19%]
-tests\batch\test_mongo.py .....                                          [ 21%]
-tests\batch\test_retention.py ......                                     [ 22%]
-tests\collector\test_archive.py .......                                  [ 24%]
-tests\collector\test_extract.py .......                                  [ 27%]
-tests\collector\test_feeds.py ........                                   [ 29%]
-tests\collector\test_http.py ..............                              [ 33%]
-tests\collector\test_idlist.py .....                                     [ 35%]
-tests\collector\test_records.py .....                                    [ 36%]
-tests\collector\test_stats_cli.py ......                                 [ 38%]
-tests\common\test_kafka_contract.py .......                              [ 40%]
-tests\common\test_metrics.py ................................            [ 49%]
-tests\common\test_normalize.py ....                                      [ 51%]
-tests\common\test_retention.py ......                                    [ 52%]
-tests\ingestion\test_events.py ...................                       [ 58%]
-tests\ingestion\test_http.py .......                                     [ 60%]
-tests\ingestion\test_runner.py ..................                        [ 65%]
-tests\ingestion\test_validate_state_schedule.py .........                [ 68%]
-tests\mockapi\test_archive_clock.py ..........                           [ 71%]
-tests\mockapi\test_check.py .........                                    [ 74%]
-tests\mockapi\test_engine.py .....................                       [ 80%]
-tests\mockapi\test_robustness.py ...............                         [ 84%]
-tests\mockapi\test_verify.py ..                                          [ 85%]
-tests\speed\test_config_job.py ....                                      [ 86%]
-tests\speed\test_microbatch.py ....                                      [ 87%]
-tests\speed\test_parse.py .........                                      [ 90%]
-tests\speed\test_scoring.py ................                             [ 95%]
-tests\speed\test_windows.py ........                                     [ 97%]
-tests\speed\test_writes.py ........                                      [100%]
+tests\batch\test_archive.py .............                                [  2%]
+tests\batch\test_config.py ..............                                [  4%]
+tests\batch\test_hourly.py .....................                         [  7%]
+tests\batch\test_hours.py ............                                   [  9%]
+tests\batch\test_loop.py ...........                                     [ 11%]
+tests\batch\test_mongo.py .....                                          [ 11%]
+tests\batch\test_retention.py ......                                     [ 12%]
+tests\collector\test_archive.py .......                                  [ 14%]
+tests\collector\test_extract.py .......                                  [ 15%]
+tests\collector\test_feeds.py ........                                   [ 16%]
+tests\collector\test_http.py ..............                              [ 18%]
+tests\collector\test_idlist.py .....                                     [ 19%]
+tests\collector\test_records.py .....                                    [ 20%]
+tests\collector\test_stats_cli.py ......                                 [ 21%]
+tests\common\test_features.py ................................           [ 26%]
+tests\common\test_history.py ............                                [ 28%]
+tests\common\test_kafka_contract.py .......                              [ 29%]
+tests\common\test_metrics.py ................................            [ 34%]
+tests\common\test_normalize.py ....                                      [ 34%]
+tests\common\test_retention.py ......                                    [ 35%]
+tests\dashboard\test_views.py .......................................... [ 42%]
+....                                                                     [ 43%]
+tests\demo\test_backfill.py ........                                     [ 44%]
+tests\demo\test_cli.py ....                                              [ 44%]
+tests\demo\test_run.py ......                                            [ 45%]
+tests\ingestion\test_events.py ....................                      [ 49%]
+tests\ingestion\test_http.py .......                                     [ 50%]
+tests\ingestion\test_runner.py ..................                        [ 52%]
+tests\ingestion\test_validate_state_schedule.py .........                [ 54%]
+tests\matching\test_candidates.py ...                                    [ 54%]
+tests\matching\test_config.py ....                                       [ 55%]
+tests\matching\test_dataset_store.py ....                                [ 56%]
+tests\matching\test_evaluate.py ...........                              [ 57%]
+tests\matching\test_export.py ........                                   [ 59%]
+tests\matching\test_run.py ......                                        [ 60%]
+tests\matching\test_scoring.py ...........                               [ 61%]
+tests\matching\test_search.py ..................                         [ 64%]
+tests\matching\test_store.py .......                                     [ 65%]
+tests\matching\test_titles.py .....                                      [ 66%]
+tests\ml\test_bootstrap.py .........                                     [ 67%]
+tests\ml\test_build_dataset.py ......                                    [ 68%]
+tests\ml\test_dataset.py .........................                       [ 72%]
+tests\ml\test_retrain.py ..........                                      [ 74%]
+tests\ml\test_same_result.py .                                           [ 74%]
+tests\ml\test_training.py .....................                          [ 77%]
+tests\mockapi\test_archive_clock.py ..........                           [ 79%]
+tests\mockapi\test_check.py .........                                    [ 80%]
+tests\mockapi\test_engine.py .....................                       [ 84%]
+tests\mockapi\test_robustness.py ...............                         [ 86%]
+tests\mockapi\test_verify.py ..                                          [ 86%]
+tests\speed\test_config_job.py ......                                    [ 87%]
+tests\speed\test_microbatch.py ........                                  [ 89%]
+tests\speed\test_models.py ......                                        [ 90%]
+tests\speed\test_parse.py .........                                      [ 91%]
+tests\speed\test_scoring.py ...............................              [ 96%]
+tests\speed\test_windows.py .............                                [ 98%]
+tests\speed\test_writes.py ..........                                    [100%]
 
-===================== 337 passed, 11 deselected in 5.32s ======================
+===================== 634 passed, 17 deselected in 11.79s =====================
 \end{Verbatim}
 
 \paragraph{Spark tests (Spark container).}
-\begin{Verbatim}[fontsize=\scriptsize]
-collected 348 items / 342 deselected / 6 selected
+\begin{Verbatim}[fontsize=\scriptsize,frame=single]
+$ docker compose --profile spark run --rm --no-deps speed pytest -m spark -v
+============================= test session starts ==============================
+platform linux -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0 -- /opt/venv/bin/python
+rootdir: /app
+configfile: pyproject.toml
+testpaths: tests
+collecting ... collected 651 items / 640 deselected / 11 selected
 
-tests/batch/test_aggregate_spark.py::test_now_earliest_and_hourly_documents PASSED
-tests/batch/test_aggregate_spark.py::test_replayed_copies_with_other_offsets_change_nothing PASSED
-tests/batch/test_aggregate_spark.py::test_empty_master PASSED
-tests/batch/test_sink_spark.py::test_sink_writes_partitioned_typed_rows_and_counts_invalid PASSED
-tests/batch/test_sink_spark.py::test_second_run_writes_only_new_records PASSED
-tests/speed/test_job_spark.py::test_handler_on_a_spark_dataframe PASSED
+tests/batch/test_aggregate_spark.py::test_now_earliest_and_hourly_documents PASSED [  9%]
+tests/batch/test_aggregate_spark.py::test_replayed_copies_with_other_offsets_change_nothing PASSED [ 18%]
+tests/batch/test_aggregate_spark.py::test_empty_master PASSED            [ 27%]
+tests/batch/test_sink_spark.py::test_sink_writes_partitioned_typed_rows_and_counts_invalid PASSED [ 36%]
+tests/batch/test_sink_spark.py::test_second_run_writes_only_new_records PASSED [ 45%]
+tests/ml/test_same_result.py::test_same_documents_with_the_spark_fit PASSED [ 54%]
+tests/ml/test_spark_fit.py::test_spark_fit_is_ordinary_least_squares PASSED [ 63%]
+tests/ml/test_spark_fit.py::test_spark_fit_is_repeatable PASSED          [ 72%]
+tests/ml/test_spark_fit.py::test_constant_column_is_skipped_before_spark PASSED [ 81%]
+tests/ml/test_spark_fit.py::test_numerical_failures_are_recognised PASSED [ 90%]
+tests/speed/test_job_spark.py::test_handler_on_a_spark_dataframe PASSED  [100%]
 
-================== 6 passed, 342 deselected, 1 warning in 24.75s ==================
+=============================== warnings summary ===============================
+tests/batch/test_aggregate_spark.py::test_now_earliest_and_hourly_documents
+  /opt/venv/lib/python3.11/site-packages/pyspark/sql/pandas/utils.py:24: DeprecationWarning: The distutils 
+    package is deprecated and slated for removal in Python 3.12. Use setuptools or check PEP 632 for 
+    potential alternatives
+    from distutils.version import LooseVersion
+
+tests/ml/test_same_result.py: 170 warnings
+tests/ml/test_spark_fit.py: 12 warnings
+  /opt/venv/lib/python3.11/site-packages/pyspark/sql/pandas/conversion.py:485: DeprecationWarning: 
+    is_datetime64tz_dtype is deprecated and will be removed in a future version. Check `isinstance(dtype, 
+    pd.DatetimeTZDtype)` instead.
+    if should_localize and is_datetime64tz_dtype(s.dtype) and s.dt.tz is not None:
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============== 11 passed, 640 deselected, 183 warnings in 34.54s ===============
 \end{Verbatim}
-The warning is a deprecation notice from PySpark about the \ep{distutils} package and does not affect the results.
 
+\paragraph{MongoDB test.}
+\begin{Verbatim}[fontsize=\scriptsize,frame=single]
+$ docker compose run --rm --no-deps speed pytest -m mongo -v
+============================= test session starts ==============================
+platform linux -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0 -- /opt/venv/bin/python
+rootdir: /app
+configfile: pyproject.toml
+testpaths: tests
+collecting ... collected 651 items / 650 deselected / 1 selected
+
+tests/speed/test_trailing_mongo.py::test_aggregation_equals_the_training_trailing_values PASSED [100%]
+
+====================== 1 passed, 650 deselected in 5.09s =======================
+\end{Verbatim}
 
 \end{document}

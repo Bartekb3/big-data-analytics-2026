@@ -22,7 +22,7 @@
 \newcommand{\ep}[1]{\texttt{\small #1}}
 
 \title{GameTrend Radar}
-\subtitle{Real-time trend analytics for Roblox and Steam games\\Project Milestone 2: data acquisition and pre-processing}
+\subtitle{Real-time trend analytics for Roblox and Steam games\\Project Milestone 3: analytical module}
 \author[Team KFC]{Bart\l{}omiej Borycki \and Micha\l{} Iwaniuk \and Jan Cwalina \and Mi\l{}osz Choda\'n}
 \institute[]{Team KFC}
 \date{}
@@ -35,119 +35,38 @@
 \end{frame}
 
 %----------------------------------------------------------------------
-\begin{frame}{Problem and users}
+\begin{frame}{Problem and core use case}
   \begin{itemize}
-    \item Roblox is driven by short trends; many mechanics come from Steam hits.
     \item Users: Roblox developers, small studios, game-market analysts.
-    \item They ask three questions:
-    \begin{itemize}
-      \item What is rising right now?
-      \item Where did the trend come from?
-      \item How crowded is the niche?
-    \end{itemize}
-    \item We answer them with live player data from Roblox and Steam, a lambda pipeline and a dashboard.
+    \item Questions: what is rising now, where did the trend come from, how crowded is the niche?
   \end{itemize}
-\end{frame}
-
-%----------------------------------------------------------------------
-\begin{frame}{Core use case}
-  \centering
-  \resizebox{0.92\linewidth}{!}{\input{diagrams/business-process.tikz.tex}}
   \vspace{2mm}
+  \centering
+  \resizebox{0.78\linewidth}{!}{\input{diagrams/business-process.tikz.tex}}
+  \vspace{1mm}
 
   \small Monitor trending Roblox games and trace their possible Steam origin.
 \end{frame}
 
 %----------------------------------------------------------------------
-\begin{frame}{Changes since Milestone 1}
+\begin{frame}{Analytical module}
   \centering
-  \begin{tabular}{>{\bfseries}l l l}
+  \begin{tabular}{>{\bfseries}l l l l}
     \toprule
-    Topic & Milestone 1 & Milestone 2\\
+    Task & Type & Batch & Stream\\
     \midrule
-    Core use case & Steam $\rightarrow$ Roblox opportunities & trending Roblox games\\
-    Data source & live APIs & recorded archive + mock API\\
-    Polling & every 5--15 min & every source $\le$ 15 s\\
-    Model training & every hour & once, on a fixed slice\\
-    \bottomrule
-  \end{tabular}
-
-  \vspace{5mm}
-  \small Main reason: the live APIs are rate-limited, so we record once and replay.
-\end{frame}
-
-%----------------------------------------------------------------------
-\begin{frame}{Conceptual data model}
-  \centering
-  \resizebox{!}{0.82\textheight}{\input{diagrams/data-model.tikz.tex}}
-\end{frame}
-
-%----------------------------------------------------------------------
-\begin{frame}{Data sets}
-  \centering
-  \begin{tabular}{>{\bfseries}l l l}
-    \toprule
-    Feed & Content & Inflow\\
-    \midrule
-    Roblox games & players, visits, updates & every $\sim$100 s\\
-    Roblox votes & likes, dislikes & every 5 min\\
-    Roblox rankings & position per country & every 15 min\\
-    Steam players & players & every 5 min\\
-    Steam details & genre, release, description & once per game\\
+    Trend score & regression & bootstrap + daily retraining & scored every 5 min\\
+    +3 h projection & regression & bootstrap + daily retraining & projected every 5 min\\
+    Clone matching & text similarity & \ep{bv\_matches} rebuild & --\\
+    Saturation & aggregation & -- & at query time\\
     \bottomrule
   \end{tabular}
 
   \vspace{5mm}
   \begin{itemize}
-    \item 6 days recorded (5--11 Nov 2026), JSON, $\sim$2.3M records/day.
-    \item 1,641 Roblox games with full player history.
-  \end{itemize}
-\end{frame}
-
-%----------------------------------------------------------------------
-\begin{frame}{Data quality}
-  \centering
-  \begin{tabular}{>{\bfseries}l l}
-    \toprule
-    Issue & Handling\\
-    \midrule
-    API errors ($<$0.1\%) & retry with back-off\\
-    $\sim$2 h recording gap & metric left absent\\
-    Steam game without stats & no event, never 0\\
-    Search hit not tracked (79\%) & title-only match, shown in grey\\
-    Duplicates after replays & dropped by readers\\
-    \bottomrule
-  \end{tabular}
-
-  \vspace{5mm}
-  \small Rule everywhere: a missing value is absent, never zero.
-\end{frame}
-
-%----------------------------------------------------------------------
-\begin{frame}{Data acquisition}
-  \centering
-  \resizebox{\linewidth}{!}{%
-  \begin{tikzpicture}[font=\sffamily\small,
-    box/.style={rectangle, rounded corners=3pt, thick, align=center, minimum height=1.1cm, text width=2.2cm},
-    tool/.style={box, draw=kfcpurple, fill=kfcpurple!12},
-    ing/.style={box, draw=kfcblue, fill=kfcblue!12},
-    arr/.style={-{Stealth[length=2.4mm]}, thick, draw=kfcgray}]
-    \node[tool] (api) {Roblox and Steam APIs};
-    \node[tool, right=0.6cm of api] (col) {Collector};
-    \node[tool, right=0.6cm of col] (arc) {Raw archive};
-    \node[tool, right=0.6cm of arc] (mock) {Mock API};
-    \node[ing, right=0.6cm of mock] (prod) {Producers};
-    \node[ing, right=0.6cm of prod] (kafka) {Kafka};
-    \draw[arr] (api) -- (col); \draw[arr] (col) -- (arc); \draw[arr] (arc) -- (mock);
-    \draw[arr] (mock) -- (prod); \draw[arr] (prod) -- (kafka);
-  \end{tikzpicture}}
-
-  \vspace{6mm}
-  \begin{itemize}
-    \item Collector saves every API response unchanged, with its original time.
-    \item Mock API replays the archive like the real APIs, also faster.
-    \item Producers validate events and send them to Kafka; same code for mock and live.
-    \item Roblox limits us to about one request per 3 s.
+    \item Both models: Spark MLlib linear regression on $\log(1+\text{players})$.
+    \item Batch trains on hourly history; speed applies the latest coefficients.
+    \item Speed and ml share one feature function, so a model is scored with exactly its training features.
   \end{itemize}
 \end{frame}
 
@@ -158,44 +77,234 @@
 \end{frame}
 
 %----------------------------------------------------------------------
-\begin{frame}{Analytical approach}
+\begin{frame}{Changes since Milestone 2}
   \centering
-  \begin{tabular}{>{\bfseries}l l l l}
+  \small
+  \begin{tabular}{>{\bfseries}l l l}
     \toprule
-    Task & Type & Batch & Stream\\
+    Topic & Milestone 2 & Milestone 3\\
     \midrule
-    Growth & metrics & hourly values & every 5 min\\
-    Trend score & regression & trained once & scored live\\
-    +3 h projection & regression & trained once & projected live\\
-    Clone matching & text similarity & daily & --\\
+    Training & once, on 6--9 Nov & bootstrap run + daily retraining\\
+    Trend score features & day of week & weekend flag\\
+    Projection features & slope of the last 3 h & levels 24 h and 21 h ago\\
+    Evaluation & MAE (projection only) & MAE, RMSE, $R^2$ against baselines\\
+    Matching & one threshold & tracked 0.3, untracked 0.6\\
+    Demo & replay from the archive start & backfill to T0, then replay\\
     \bottomrule
   \end{tabular}
 
   \vspace{5mm}
+  \small Main reason: two planned features did not work on the 6-day archive.
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{What the data says about the models}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{figures/players_over_time.pdf}
+
+      \small Total players per hour; grey band: weekend.
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \begin{itemize}
+        \item Players are right-skewed (max 5.3M, median 1,295): models work on $\log(1+x)$.
+        \item Strong daily rhythm; weekend about +50\,\% on Roblox.
+        \item Autocorrelation per game: 0.7 after 3 h, $\sim$0 after 12 h, back up after 24 h.
+        \item So: yesterday's levels help, the last 3 h slope hurts.
+        \item Steam API reports false zeros for many games at once.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Trend score: expected players model (Roblox)}
   \begin{itemize}
-    \item Models: Spark MLlib linear regression on $\log(1+\text{players})$.
-    \item Projection is compared with two baselines: ``same as now'' and ``same time yesterday''.
-    \item Results go to a Streamlit dashboard: \emph{Trending now} $\rightarrow$ game details $\rightarrow$ Steam counterpart.
+    \item Predicts how many players a game should have in its context.
+    \item Features: hour of day, weekend, genre, game age, like ratio, \textbf{trailing level} (mean $\log(1+\text{players})$ over the last 7 days).
+    \item The game's own recent growth is excluded, otherwise the score would be circular.
+  \end{itemize}
+  \vspace{3mm}
+  \[
+    \text{trend score} = \frac{\text{players}}{\max\bigl(1, \exp(\widehat{y})-1\bigr)}
+  \]
+  \vspace{1mm}
+  \begin{itemize}
+    \item Above 1: more players than expected, not necessarily rising; growth gives the direction.
+    \item Absent without \ep{created} or with less than 24 h of history (cold start).
   \end{itemize}
 \end{frame}
 
 %----------------------------------------------------------------------
-\begin{frame}{Tests}
+\begin{frame}{+3 h projection (per platform)}
+  \begin{itemize}
+    \item Predicts $\log(1+\text{players})$ three hours ahead.
+    \item Features: current level, level 24 h ago, level 21 h ago, target hour.
+    \item The model can learn ``now times yesterday's change over the next 3 h''.
+  \end{itemize}
+  \vspace{4mm}
   \centering
-  {\Huge\bfseries\color{kfcteal} 343 / 343 passed\par}
+  \resizebox{0.85\linewidth}{!}{%
+  \begin{tikzpicture}[font=\sffamily\small,
+    pt/.style={circle, inner sep=2.2pt},
+    lab/.style={font=\sffamily\footnotesize, align=center}]
+    \draw[kfcgray, thick, -{Stealth[length=2.4mm]}] (0,0) -- (12,0) node[right, lab] {time};
+    \draw[kfcgray!50, dashed] (2,0.2) -- (5,1.2);
+    \draw[kfcblue, thick, dashed] (8,1.0) -- (11,2.2);
+    \node[pt, fill=kfcgray] at (2,0.2) {}; \node[lab, below=3mm] at (2,0) {$t-24$\,h};
+    \node[pt, fill=kfcgray] at (5,1.2) {}; \node[lab, below=3mm] at (5,0) {$t-21$\,h};
+    \node[pt, fill=kfcteal] at (8,1.0) {}; \node[lab, below=3mm] at (8,0) {now $t$};
+    \node[pt, fill=kfcblue] at (11,2.2) {}; \node[lab, below=3mm] at (11,0) {target $t+3$\,h};
+    \node[lab, text=kfcgray] at (3.5,1.6) {yesterday's change};
+    \node[lab, text=kfcblue] at (9.3,2.4) {projection};
+  \end{tikzpicture}}
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Training and evaluation}
+  \centering
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[font=\sffamily\small,
+    box/.style={rectangle, rounded corners=3pt, thick, align=center, minimum height=1.1cm, text width=2.6cm},
+    bat/.style={box, draw=kfcteal, fill=kfcteal!12},
+    srv/.style={box, draw=kfcblue, fill=kfcblue!12},
+    arr/.style={-{Stealth[length=2.4mm]}, thick, draw=kfcgray}]
+    \node[bat] (arc) at (0,0.8) {Archive files\\(bootstrap)};
+    \node[bat] (mongo) at (0,-0.8) {MongoDB hourly\\(daily retraining)};
+    \node[bat] (fit) at (4,0) {Fit on training days\\(MLlib OLS)};
+    \node[bat, right=0.7cm of fit] (eval) {Evaluate on day $E$\\(never seen)};
+    \node[srv, right=0.7cm of eval] (coef) {\ep{model\_coeffs}\\\ep{model\_health}};
+    \node[srv, right=0.7cm of coef] (speed) {Speed layer\\scores live};
+    \draw[arr] (arc) -- (fit); \draw[arr] (mongo) -- (fit);
+    \draw[arr] (fit) -- (eval); \draw[arr] (eval) -- (coef); \draw[arr] (coef) -- (speed);
+  \end{tikzpicture}}
+
   \vspace{6mm}
-  \begin{tabular}{>{\bfseries}l r}
+  \begin{itemize}
+    \item Bootstrap: trained on 6--9 Nov, evaluated on 10 Nov, shipped in the repository; serves from the first minute.
+    \item Retraining: once per day of data, in event time; the latest retrained model wins over the bootstrap.
+    \item Every predictor is scored on exactly the same targets as its baselines.
+  \end{itemize}
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Model results (10 Nov 2026)}
+  \centering
+  \small
+  \begin{tabular}{l l r r r r}
     \toprule
-    Group & Tests\\
+    \textbf{Model} & \textbf{Predictor} & \textbf{MAE} & \textbf{RMSE} & \textbf{$R^2$ (log)} & \textbf{n}\\
     \midrule
-    Data acquisition & 155\\
-    Pre-processing & 90\\
-    Quality of transformations & 98\\
+    Expected players & model & \textbf{1,210} & \textbf{8,313} & \textbf{0.956} & 36,333\\
+     & trailing level & 1,610 & 9,093 & 0.934 & \\
+    \midrule
+    +3 h, Roblox & model & \textbf{452} & 4,628 & \textbf{0.983} & 375,447\\
+     & same as now & 872 & 5,466 & 0.963 & \\
+     & same time yesterday & 555 & \textbf{3,807} & 0.971 & \\
+    \midrule
+    +3 h, Steam & model & 1,553 & 9,771 & 0.743 & 55,602\\
+     & same as now & 5,427 & 25,000 & 0.684 & \\
+     & same time yesterday & \textbf{1,303} & \textbf{7,287} & \textbf{0.873} & \\
     \bottomrule
   \end{tabular}
 
-  \vspace{5mm}
-  \small No network, no Docker: recorded API responses and a fake clock.
+  \vspace{3mm}
+  \small MAE and RMSE in players; bold: best predictor of each metric.
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{What the results mean}
+  \begin{itemize}
+    \item \textbf{Expected players:} beats the trailing level on every metric, MAE 25\,\% lower. Weekend coefficient 0.40: about 50\,\% more players on a weekend.
+    \item \textbf{Projection, Roblox:} beats both baselines on MAE (452 vs 555) and $R^2$; higher RMSE means larger errors on a few of the biggest games.
+    \item \textbf{Projection, Steam:} beats ``same as now'', loses to ``same time yesterday''.
+    \begin{itemize}
+      \item False Steam zeros cause about 28\,\% of the model's error.
+      \item Without them, model and baseline are level (MAE 1,145 vs 1,177).
+    \end{itemize}
+    \item The 10 largest games hold 30\,\% (Roblox) and 47\,\% (Steam) of players, so they dominate the errors in players.
+  \end{itemize}
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Clone matching}
+  \begin{itemize}
+    \item New Steam games (last 90 days) $\times$ Roblox search results for the Steam title.
+    \item Normalised titles (tags, emoji, genre words removed), then
+  \end{itemize}
+  \[
+    \text{confidence} = 0.5 \cdot s_{\text{title}} + 0.5 \cdot s_{\text{desc}}
+  \]
+  \centering
+  \small
+  \begin{tabular}{>{\bfseries}l l l l}
+    \toprule
+    Hit & Score & Date rule & Threshold\\
+    \midrule
+    Tracked (we poll it) & title + description & dropped if older than the Steam release & 0.3\\
+    Untracked (search only) & title only & not possible & 0.6\\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{3mm}
+  \small $s_{\text{title}}$: fuzzy token-set ratio; $s_{\text{desc}}$: TF--IDF cosine similarity.
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Matching evaluation}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \small
+      \begin{tabular}{l r r r r}
+        \toprule
+        \textbf{Group} & \textbf{Thr.} & \textbf{Recall} & \textbf{Prec.} & \textbf{Pairs}\\
+        \midrule
+        tracked & \textbf{0.3} & 1.00 & 1.00 & 3\\
+         & 0.6 & 0.33 & 1.00 & 1\\
+        \midrule
+        untracked & 0.5 & 1.00 & 0.09 & 1,198\\
+         & \textbf{0.6} & 1.00 & 0.13 & 785\\
+         & 0.8 & 0.60 & 0.34 & 183\\
+         & 0.9 & 0.50 & 0.40 & 128\\
+        \bottomrule
+      \end{tabular}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}
+        \item 63 labelled pairs, stratified by confidence bin, weighted by bin size.
+        \item \textbf{Recall is the main metric}: the user reviews every \emph{possible counterpart}.
+        \item Untracked titles are noisy: even at 0.9--1.0 only 4 of 10 pairs match.
+        \item Only 10 positive pairs, so the estimate is uncertain.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Presentation of results: Trending now}
+  \centering
+  \includegraphics[height=0.72\textheight,width=\linewidth,keepaspectratio]{ss/trending.png}
+
+  \vspace{2mm}
+  \small Live ranking in data time, refreshed every few seconds; \emph{Open} leads to the game details. Other views: \emph{Game details}, \emph{Steam opportunities}, \emph{Health}.
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Status and next steps}
+  \begin{itemize}
+    \item All parts of the analytical module run on the replayed archive; demo starts from a backfilled MongoDB.
+  \end{itemize}
+  \vspace{2mm}
+  \textbf{Next steps}
+  \begin{enumerate}
+    \item Improve the models until they beat their baselines everywhere (``now $\times$ yesterday's change'', fewer features, more weekends).
+    \item Daily tracked set rebuild; matching scheduled in the batch cycle.
+    \item \ep{ingest\_stats} and API errors on \emph{Health}.
+    \item Label more untracked pairs.
+    \item Master dataset on HDFS.
+  \end{enumerate}
 \end{frame}
 
 %----------------------------------------------------------------------

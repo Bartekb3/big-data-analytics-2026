@@ -45,8 +45,6 @@
 \newcommand{\ep}[1]{\texttt{\small #1}}
 \newcommand{\eu}[1]{{\small\nolinkurl{#1}}}
 \newcommand{\todo}[1]{\textbf{[TODO: #1]}}
-% placeholder for a dashboard screenshot: \screenshot{height}{text}
-\newcommand{\screenshot}[2]{\fbox{\parbox[c][#1][c]{0.96\textwidth}{\centering\color{kfcgray}\textbf{[SCREENSHOT]}\\[2pt]#2}}}
 
 \begin{document}
 
@@ -482,7 +480,7 @@ Expected players, Roblox & model & \textbf{1,210} & \textbf{8,313} & \textbf{0.9
 
 \paragraph{Projection, Roblox.} The model beats both baselines on MAE, by 19\,\% against ``same time yesterday'' (452 against 555), and has the highest $R^2$. Its RMSE is 22\,\% higher than that of ``same time yesterday'', so the model makes larger errors on a few of the largest games. The dashboard shows the projection of every game, so the typical error that MAE measures matters more here.
 
-\paragraph{Projection, Steam.} The model beats ``same as now'' but loses to ``same time yesterday'' by 19\,\% on MAE. False zeros of the Steam API cause the loss (Section~\ref{sec:eda}): with a false current 0 the model projects almost 0, and a false target 0 counts as a large error. These buckets carry about 28\,\% of the model's error. On buckets with neither, the model and ``same time yesterday'' are level (MAE 1,145 against 1,177). Treating a Steam zero as missing unless the whole hour is zero is planned (Section~\ref{sec:status}).
+\paragraph{Projection, Steam.} The model beats ``same as now'' but loses to ``same time yesterday'' by 19\,\% on MAE. False zeros of the Steam API cause the loss (Section~\ref{sec:eda}): with a false current 0 the model projects almost 0, and a false target 0 counts as a large error. These buckets carry about 28\,\% of the model's error. On buckets with neither, the model and ``same time yesterday'' are level (MAE 1,145 against 1,177).
 
 \subsection{Clone matching}\label{sec:matching}
 Matching links Steam games released at most 90 days before the data time (175 candidates) with Roblox games returned by a search for the Steam title. The collector searched 146 of the candidates, with 40 hits per query and 3,744 distinct Roblox games; the other 29 became candidates after the last search and get no hits. The Steam title, description and release date come from \ep{appdetails} (172 of 175 candidates have them), and the search results come from the archive through the mock API, so no data has to be fetched again. The job normalises the titles (bracketed tags, emoji and punctuation removed, lower case, a short list of genre words such as ``simulator'' or ``tycoon'' removed) and computes
@@ -549,28 +547,28 @@ The core use case navigates through three screens: from \emph{Trending now} to t
 
 \begin{figure}[H]
 \centering
-\screenshot{6.5cm}{\emph{Trending now}, Roblox list: genre filter, player range, trend score bars, growth, projection, \emph{Open} buttons.}
+\includegraphics[width=\textwidth]{ss/trending.png}
 \caption{\emph{Trending now} view.}
 \label{fig:shot-trending}
 \end{figure}
 
 \begin{figure}[H]
 \centering
-\screenshot{6.5cm}{\emph{Game details} of a Roblox game: metric tiles, player chart with the dashed +3\,h projection and update markers, possible Steam counterparts.}
+\includegraphics[width=\textwidth]{ss/game_details.png}
 \caption{\emph{Game details} view of a Roblox game.}
 \label{fig:shot-details}
 \end{figure}
 
 \begin{figure}[H]
 \centering
-\screenshot{6.5cm}{\emph{Steam opportunities}: new Steam games by growth with saturation; matched Roblox games of one Steam game, untracked rows in grey.}
+\includegraphics[width=\textwidth]{ss/steam_oportunities.png}
 \caption{\emph{Steam opportunities} view with the matched Roblox games of one Steam game.}
 \label{fig:shot-opps}
 \end{figure}
 
 \begin{figure}[H]
 \centering
-\screenshot{5.5cm}{\emph{Health}: data time, lag per platform, models in use, projection MAE against both baselines.}
+\includegraphics[width=\textwidth]{ss/health.png}
 \caption{\emph{Health} view.}
 \label{fig:shot-health}
 \end{figure}
@@ -604,7 +602,6 @@ Demo & implemented & fast backfill of MongoDB up to T0 with matching, accelerate
 
 The remaining tasks, in order of priority:
 \begin{enumerate}
-  \item Treat a Steam zero as missing unless the whole hour is zero. The rule changes the metric definitions of the speed and batch layers, then both projection models are retrained.
   \item Improve the models until they beat their baselines on every platform. The Steam projection still loses to ``same time yesterday'' (Section~\ref{sec:ml-results}). Candidates from the analysis: the capped formula ``now times yesterday's change'' as a third baseline or as the projection itself, removing the expected-players features that add nothing, and training on more than one weekend.
   \item Build the daily tracked set rebuild in the batch layer and let the producers read \ep{tracked\_games}. Matching then takes its candidates from the tracked set.
   \item Schedule matching in the batch cycle instead of running it by hand.
@@ -624,7 +621,7 @@ The remaining tasks, in order of priority:
 Undocumented Roblox endpoints (\ep{explore-api}, \ep{search-api}) change or break & Medium & The archive keeps the recorded responses; the pipeline runs on the archive, so a change affects only new recordings.\\
 HTTP 429 from Roblox & High (measured) & Per-group pacing from measured limits, back-off with jitter, 50 IDs per call. Replays from the archive are not rate-limited.\\
 Archive of only 6 days & High (known) & Bootstrap on 4 days, evaluation on a fifth; retraining needs at least 2 complete training days.\\
-False Steam zeros & High (measured) & Zero references are excluded from the projection; the zero rule is planned (Section~\ref{sec:status}).\\
+False Steam zeros & High (measured) & Zero references are excluded from the projection.\\
 Spark local-mode out of memory on large micro-batches & Medium & \ep{maxOffsetsPerTrigger} of 50,000 (speed) and 500,000 (sink); fixed driver memory and container limits.\\
 Clone matching false positives above threshold & Medium; High for untracked hits & Precision measured on 63 labelled pairs, separately for tracked and untracked hits; one threshold per group in configuration; matches labelled \emph{possible counterparts}, untracked ones shown in grey with a single reading.\\
 \bottomrule

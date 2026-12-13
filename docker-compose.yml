@@ -134,6 +134,7 @@ services:
     volumes:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
+      - ./api_test:/app/api_test:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
       - speed-checkpoint:/data/checkpoints/speed
 
@@ -160,6 +161,7 @@ services:
     volumes:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
+      - ./api_test:/app/api_test:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
       - archive-checkpoint:/data/checkpoints/archive
       # Parquet master dataset: append-only, never deleted. "docker compose down -v" DELETES it too.
