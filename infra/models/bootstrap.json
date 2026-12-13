@@ -503,11 +503,29 @@
       "mae_model": {
         "$numberDouble": "451.9069099433792"
       },
+      "rmse_model": {
+        "$numberDouble": "4627.97880303786"
+      },
+      "r2_model": {
+        "$numberDouble": "0.9833727157527559"
+      },
       "mae_now": {
         "$numberDouble": "872.2653530325185"
       },
+      "rmse_now": {
+        "$numberDouble": "5466.474247683196"
+      },
+      "r2_now": {
+        "$numberDouble": "0.9627383282569947"
+      },
       "mae_yesterday": {
         "$numberDouble": "555.1679304935184"
+      },
+      "rmse_yesterday": {
+        "$numberDouble": "3806.6807657848726"
+      },
+      "r2_yesterday": {
+        "$numberDouble": "0.9706061935774315"
       },
       "n": {
         "$numberInt": "375447"
@@ -524,11 +542,29 @@
       "mae_model": {
         "$numberDouble": "1553.0271762904297"
       },
+      "rmse_model": {
+        "$numberDouble": "9771.226381238726"
+      },
+      "r2_model": {
+        "$numberDouble": "0.742748534773345"
+      },
       "mae_now": {
         "$numberDouble": "5427.350868673789"
       },
+      "rmse_now": {
+        "$numberDouble": "25000.063949984393"
+      },
+      "r2_now": {
+        "$numberDouble": "0.6838967889015746"
+      },
       "mae_yesterday": {
         "$numberDouble": "1302.6030718319485"
+      },
+      "rmse_yesterday": {
+        "$numberDouble": "7287.145442080855"
+      },
+      "r2_yesterday": {
+        "$numberDouble": "0.8731958720530749"
       },
       "n": {
         "$numberInt": "55602"

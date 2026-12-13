@@ -173,7 +173,23 @@ def test_projection_evaluation_scores_only_targets_with_both_baselines():
     assert out["mae_model"] == pytest.approx(10.0)    # |50 - 60|
     assert out["mae_now"] == pytest.approx(14.0)      # |46 - 60|
     assert out["mae_yesterday"] == pytest.approx(30.0)
+    assert out["rmse_model"] == pytest.approx(10.0) and out["rmse_yesterday"] == pytest.approx(30.0)
+    assert not any(k.startswith("r2_") for k in out)       # one target: no variance, no R²
     assert evaluate_projection(coeffs, b, "roblox", e) is None
+
+
+def test_prediction_scores_mae_rmse_in_players_and_r2_on_the_log_scale():
+    from gametrend.ml.training import prediction_scores
+    out = prediction_scores([10.0, 30.0], [20.0, 30.0], "now")
+    assert out["mae_now"] == pytest.approx(5.0)                 # (10 + 0) / 2
+    assert out["rmse_now"] == pytest.approx(math.sqrt(50.0))    # sqrt((100 + 0) / 2)
+    logs = [math.log1p(20), math.log1p(30)]
+    mean = sum(logs) / 2
+    expected = 1 - (math.log1p(10) - logs[0]) ** 2 / sum((y - mean) ** 2 for y in logs)
+    assert out["r2_now"] == pytest.approx(expected)
+    perfect = prediction_scores([20.0, 30.0], [20.0, 30.0], "model")
+    assert (perfect["mae_model"], perfect["rmse_model"], perfect["r2_model"]) == (0.0, 0.0, 1.0)
+    assert "r2_model" not in prediction_scores([5.0, 6.0], [7.0, 7.0], "model")   # constant targets
 
 
 # --- run -------------------------------------------------------------------------------------------------

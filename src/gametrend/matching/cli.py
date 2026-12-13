@@ -1,4 +1,4 @@
-"""Command line of matching: `run` (rebuild bv_matches), `export` (labelling files), `evaluate` (precision).
+"""Command line of matching: `run` (rebuild bv_matches), `export` (labelling files), `evaluate` (recall, precision).
 
 Commands and settings: architecture/RUNNING.md.
 """
@@ -34,7 +34,8 @@ def parse_args(argv=None):
             s.add_argument("--force", action="store_true", help="overwrite existing files")
             s.add_argument("--dataset", help="read games and data time from the archive dataset in this directory "
                                              "(gametrend.ml.build_dataset output) instead of MongoDB")
-    e = sub.add_parser("evaluate", help="precision per group and confidence bin from a labelled sample.csv")
+    e = sub.add_parser("evaluate", help="recall and precision per threshold, precision per confidence bin, "
+                                        "from a labelled sample.csv")
     e.add_argument("labels", help="labelled sample.csv")
     return p.parse_args(argv)
 
@@ -53,12 +54,19 @@ def main(argv=None) -> int:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     args = parse_args(argv)
     if args.command == "evaluate":
-        from .evaluate import LabelError, format_table, precision_table, read_rows
+        from .evaluate import LabelError, format_recall, format_table, precision_table, read_rows, recall_table
         try:
-            stats = precision_table(read_rows(Path(args.labels)))
+            rows = read_rows(Path(args.labels))
+            stats = precision_table(rows)
+            recall = recall_table(rows)
         except (OSError, LabelError) as exc:
             log.error("%s", exc)
             return 1
+        current = {"tracked": config.DEFAULT_THRESHOLD_TRACKED, "untracked": config.DEFAULT_THRESHOLD_UNTRACKED}
+        print("Recall per threshold (main metric; * = default threshold):")
+        print("\n".join(format_recall(recall, current)))
+        print()
+        print("Precision per confidence bin:")
         print("\n".join(format_table(stats)))
         return 0
 

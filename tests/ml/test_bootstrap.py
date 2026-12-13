@@ -56,6 +56,7 @@ def test_run_writes_canonical_extended_json(tmp_path):
     assert len(doc["model_coeffs"]) == 3 and len(doc["model_health"]) == 2
     assert {d["source"] for d in doc["model_coeffs"] + doc["model_health"]} == {"bootstrap"}
     assert isinstance(doc["model_health"][0]["n"], int) and isinstance(doc["model_health"][0]["mae_now"], float)
+    assert isinstance(doc["model_health"][0]["rmse_model"], float)
 
 
 def test_missing_manifest_is_an_error_and_writes_nothing(tmp_path):

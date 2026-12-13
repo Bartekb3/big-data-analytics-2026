@@ -3,7 +3,8 @@ import re
 import pytest
 import requests
 
-from gametrend.matching.search import Hit, HttpSearcher, SearchError, parse_hits
+from gametrend.matching.search import (ArchiveSearcher, Hit, HttpSearcher, SearchError, latest_answers, parse_hits,
+                                       read_search_records)
 
 from .helpers import load
 
@@ -112,3 +113,36 @@ def test_every_failure_raises(answer, text):
     s, _ = _searcher(answer)
     with pytest.raises(SearchError, match=re.escape(text)):
         s.search("q")
+
+
+# ---------------------------------------------------------------- archive searcher
+
+def record(query, at, body, status=200, feed="roblox_search"):
+    return {"feed": feed, "requested_at": at, "status": status, "body": body,
+            "url": f"https://apis.roblox.com/search-api/omni-search?searchQuery={query}&pageType=all"}
+
+
+def test_latest_answers_keep_the_latest_successful_answer_per_query():
+    old, new = {"searchResults": [], "v": 1}, {"searchResults": [], "v": 2}
+    recs = [record("Rat+Game", "2026-11-09T09:00:00Z", old), record("Rat+Game", "2026-11-10T09:03:00Z", new),
+            record("Rat+Game", "2026-11-10T10:00:00Z", {"error": 1}, status=429),     # failed: skipped
+            record("Other", "2026-11-10T09:04:00Z", old, feed="roblox_games"),         # other feed
+            {"feed": "roblox_search", "status": 200, "body": old, "url": "https://x/omni-search"}]  # no query
+    assert latest_answers(recs) == {"Rat Game": new}
+
+
+def test_archive_searcher_parses_known_queries_and_answers_unknown_ones_empty():
+    searcher = ArchiveSearcher({"Grow a Garden": load("roblox_search_response.json")})
+    assert len(searcher.search("Grow a Garden")) == 40
+    assert searcher.search("never searched") == []
+
+
+def test_read_search_records_reads_the_feed_files_and_skips_bad_lines(tmp_path):
+    import gzip
+    import json
+    part = tmp_path / "roblox_search" / "date=2026-11-10"
+    part.mkdir(parents=True)
+    with gzip.open(part / "09.jsonl.gz", "wt", encoding="utf-8") as fh:
+        fh.write(json.dumps(record("A", "2026-11-10T09:00:00Z", {"searchResults": []})) + "\n{broken\n")
+    assert [r["requested_at"] for r in read_search_records(tmp_path)] == ["2026-11-10T09:00:00Z"]
+    assert ArchiveSearcher.from_raw(tmp_path).answers == {"A": {"searchResults": []}}

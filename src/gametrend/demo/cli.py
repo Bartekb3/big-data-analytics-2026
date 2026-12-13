@@ -1,6 +1,8 @@
-"""Command line: python -m gametrend.demo backfill [--raw DIR] [--until ISO | --days N] [--window-hours N].
+"""Command line: python -m gametrend.demo backfill [--raw DIR] [--until ISO | --days N] [--window-hours N]
+[--no-matching].
 
-Thin layer: reads MONGO_URI (no .env loading, like matching), opens the archive and runs run.run_backfill.
+Thin layer: reads MONGO_URI (no .env loading, like matching), opens the archive and runs run.run_backfill, then
+one matching run whose searches are answered from the archive (matching.search.ArchiveSearcher).
 Design and usage: architecture/demo/README.md, architecture/RUNNING.md.
 """
 
@@ -38,7 +40,30 @@ def parse_args(argv=None):
                       help="T0 = first archive hour + this many days (default: %(default)s)")
     b.add_argument("--window-hours", type=int, default=DEFAULT_WINDOW_HOURS,
                    help="archive hours per window (one speed micro-batch); bounds memory (default: %(default)s)")
+    b.add_argument("--no-matching", action="store_true",
+                   help="skip the matching run after the backfill (bv_matches stay empty)")
+    m = sub.add_parser("match", help="only the matching run of the backfill, on the MongoDB already backfilled")
+    m.add_argument("--raw", default=ml_config.DEFAULT_RAW_DIR, help="collector raw/ directory (default: %(default)s)")
     return p.parse_args(argv)
+
+
+def run_archive_matching(client, raw_dir: Path) -> int:
+    """One matching run on the backfilled MongoDB, searches answered from the archive; thresholds as for
+    `python -m gametrend.matching run` (defaults, or MATCHING_THRESHOLD_* from the environment)."""
+    from ..matching import config as matching_config
+    from ..matching.run import MatchingError, run_matching
+    from ..matching.search import ArchiveSearcher, SearchError
+    from ..matching.store import MatchStore
+
+    try:
+        settings = matching_config.settings_from_env(require_mongo=False)
+        report = run_matching(MatchStore(client, client[DATABASE]), ArchiveSearcher.from_raw(raw_dir),
+                              settings.thresholds)
+    except (ValueError, SearchError, MatchingError) as exc:
+        log.error("matching: %s; bv_matches unchanged (the backfill itself is complete)", exc)
+        return 1
+    log.info("matching: %s", report.format())
+    return 0
 
 
 def main(argv=None) -> int:
@@ -50,6 +75,9 @@ def main(argv=None) -> int:
         log.error("environment variable MONGO_URI is not set")
         return 1
     from pymongo import MongoClient
+
+    if args.command == "match":
+        return run_archive_matching(MongoClient(uri, tz_aware=True), Path(args.raw))
 
     from ..ml.build_dataset import archive_reader
     from .run import MongoBackfillStore, run_backfill
@@ -66,4 +94,6 @@ def main(argv=None) -> int:
     if unreadable:
         log.warning("unreadable archive parts: %s", unreadable)
     log.info(report.format())
-    return 0
+    if args.no_matching:
+        return 0
+    return run_archive_matching(client, Path(args.raw))

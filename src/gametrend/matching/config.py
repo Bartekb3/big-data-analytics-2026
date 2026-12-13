@@ -6,10 +6,10 @@ from datetime import timedelta
 
 DATABASE = "gametrend"
 # Minimum confidence of a stored pair, per group: tracked hits (title + description + date rule) and
-# untracked hits (title only). Chosen from the labelled sample (docs/M3/matching/sample.csv); change them
-# here and in architecture/matching/README.md, not only in .env.
-DEFAULT_THRESHOLD_TRACKED = 0.5
-DEFAULT_THRESHOLD_UNTRACKED = 0.9
+# untracked hits (title only). Lowered from 0.5 / 0.9 (the labelled sample, docs/M3/matching/sample.csv) to show
+# more possible counterparts; change them here and in architecture/matching/README.md, not only in .env.
+DEFAULT_THRESHOLD_TRACKED = 0.3
+DEFAULT_THRESHOLD_UNTRACKED = 0.6
 # Steam clone candidates: released at most this long before data time (same rule as the tracked set,
 # architecture/batch/README.md#tracked-set-rules)
 CANDIDATE_MAX_AGE = timedelta(days=90)
@@ -27,6 +27,8 @@ BIN_EDGES = (0.5, 0.6, 0.7, 0.8, 0.9)
 SAMPLE_PER_BIN = 10
 SAMPLE_BELOW = 5
 SAMPLE_SEED = 42
+# thresholds the evaluate command reports recall (the main metric) and precision for
+EVAL_THRESHOLDS = (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
 DEFAULT_EXPORT_DIR = "export/matching"
 
 

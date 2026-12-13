@@ -30,8 +30,8 @@ eda = [
 # Streamlit dashboard (streamlit run src/gametrend/dashboard/app.py), on the host
 dashboard = [
     "pandas>=2.2,<2.3",
-    "plotly>=5.20",
-    "streamlit>=1.40",
+    # 1.68: st.navigation at the top, ButtonColumn, st.echarts_chart, horizontal containers, st.badge
+    "streamlit>=1.68",
 ]
 # clone matching (python -m gametrend.matching), on the host
 matching = [

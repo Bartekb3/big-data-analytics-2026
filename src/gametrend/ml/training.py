@@ -255,17 +255,36 @@ def evaluate_expected(coeffs: dict[str, float], rows: list[Row]) -> dict:
     return out
 
 
+PREDICTORS = ("model", "now", "yesterday")   # the projection and its two baselines, field suffixes
+
+
+def prediction_scores(predictions: list[float], targets: list[float], suffix: str) -> dict:
+    """`mae_<suffix>` and `rmse_<suffix>` in players, `r2_<suffix>` on the log1p scale (the scale of the fit, as
+    for expected_players); no `r2_<suffix>` when the targets do not vary. Both lists non-empty, same length."""
+    n = len(targets)
+    out = {f"mae_{suffix}": sum(abs(p - t) for p, t in zip(predictions, targets)) / n,
+           f"rmse_{suffix}": math.sqrt(sum((p - t) ** 2 for p, t in zip(predictions, targets)) / n)}
+    logs = [math.log1p(t) for t in targets]
+    mean = sum(logs) / n
+    ss_tot = sum((y - mean) ** 2 for y in logs)
+    if ss_tot > 0:
+        ss_res = sum((math.log1p(p) - y) ** 2 for p, y in zip(predictions, logs))
+        out[f"r2_{suffix}"] = 1 - ss_res / ss_tot
+    return out
+
+
 def evaluate_projection(coeffs: dict[str, float], buckets, platform: str, e: date) -> dict | None:
-    """MAE in players of the projection and of the two baselines on the 5-minute buckets of E, with the
-    feature function speed uses. Scored: buckets where the projection is defined and the target
-    (`players` at ts + 3 h), "same as now" and "same time yesterday" (`players` at ts + 3 h - 24 h) exist.
-    None when nothing is scored."""
+    """MAE and RMSE in players and R² on the log1p scale of the projection and of the two baselines on the
+    5-minute buckets of E, with the feature function speed uses; all on exactly the same targets. Scored:
+    buckets where the projection is defined and the target (`players` at ts + 3 h), "same as now" and "same
+    time yesterday" (`players` at ts + 3 h - 24 h) exist. None when nothing is scored."""
     by_game: dict[int, list[dict]] = defaultdict(list)
     for b in buckets:
         if b["platform"] == platform:
             by_game[b["id"]].append(b)
     start, end = day_start(e), day_end(e)
-    n, err_model, err_now, err_yesterday = 0, 0.0, 0.0, 0.0
+    preds: dict[str, list[float]] = {k: [] for k in PREDICTORS}
+    targets: list[float] = []
     for gid in sorted(by_game):
         rows = sorted(by_game[gid], key=lambda b: b["ts"])
         players_at = {b["ts"]: b.get("players") for b in rows}
@@ -281,13 +300,16 @@ def evaluate_projection(coeffs: dict[str, float], buckets, platform: str, e: dat
             f = projection_features(ts, players, refs.refs(ts))
             if f is None:
                 continue
-            n += 1
-            err_model += abs(projection(predict(coeffs, f)) - target)
-            err_now += abs(players - target)
-            err_yesterday += abs(yesterday - target)
-    if n == 0:
+            targets.append(target)
+            preds["model"].append(projection(predict(coeffs, f)))
+            preds["now"].append(players)
+            preds["yesterday"].append(yesterday)
+    if not targets:
         return None
-    return {"mae_model": err_model / n, "mae_now": err_now / n, "mae_yesterday": err_yesterday / n, "n": n}
+    out: dict = {}
+    for suffix in PREDICTORS:
+        out |= prediction_scores(preds[suffix], targets, suffix)
+    return {**out, "n": len(targets)}
 
 
 # --- run -------------------------------------------------------------------------------------------------

@@ -1,13 +1,17 @@
-"""Precision per group (tracked / untracked) and confidence bin, from the labelled sample.csv. Pure, plus CSV reading.
+"""Evaluation from the labelled sample.csv, per group (tracked / untracked). Pure, plus CSV reading.
 
-Bins are sampled evenly, not in proportion to their size, so precision is reported per bin with the number of
-labelled pairs and of all pairs of the bin, never pooled. Design: architecture/matching/README.md#evaluation.
+Main metric: recall per threshold, the share of the true matches among the scored pairs that a threshold keeps.
+Bins are sampled evenly, not in proportion to their size, so every labelled pair is weighted by the number of
+pairs of its bin it stands for (bin_pairs / labelled pairs of the bin); unweighted pooling over bins would be wrong.
+Recall is relative to the pairs the search returned: a clone the search never found is not counted.
+Also: weighted precision per threshold and precision per bin. Design: architecture/matching/README.md#evaluation.
 """
 
 import csv
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import config
 from .export import GROUPS, bin_labels
 
 
@@ -28,11 +32,20 @@ class BinStats:
         return self.positives / self.labelled if self.labelled else None
 
 
-def precision_table(rows: list[dict]) -> list[BinStats]:
-    """Rows of sample.csv (group, bin, bin_pairs, label 1/0) -> one BinStats per group and bin present."""
+@dataclass(frozen=True)
+class ThresholdStats:
+    group: str
+    threshold: float
+    recall: float | None        # weighted true matches kept / all weighted true matches; None without any
+    precision: float | None     # weighted true matches kept / weighted pairs kept; None when nothing is kept
+    pairs: float                # estimated number of pairs kept (sum of the weights)
+
+
+def _parse(rows: list[dict], with_confidence: bool = False) -> list[tuple[str, str, int, int, float | None]]:
+    """Valid rows as (group, bin, bin_pairs, label, confidence); LabelError listing every invalid row."""
     names = bin_labels()
-    cells: dict[tuple[str, str], list[int]] = {}
     sizes: dict[tuple[str, str], int] = {}
+    out = []
     errors = []
     for i, row in enumerate(rows, start=2):  # line 1 is the header
         group, name, label = row.get("group"), row.get("bin"), (row.get("label") or "").strip()
@@ -50,11 +63,63 @@ def precision_table(rows: list[dict]) -> list[BinStats]:
         if sizes.setdefault((group, name), size) != size:
             errors.append(f"line {i}: bin_pairs {size} differs from {sizes[(group, name)]} earlier in this bin")
             continue
-        cells.setdefault((group, name), []).append(int(label))
+        confidence = None
+        if with_confidence:
+            try:
+                confidence = float(row.get("confidence") or "")
+            except ValueError:
+                errors.append(f"line {i}: confidence is not a number")
+                continue
+        out.append((group, name, size, int(label), confidence))
     if errors:
         raise LabelError(f"{len(errors)} invalid row(s):\n" + "\n".join(errors[:20]))
+    return out
+
+
+def precision_table(rows: list[dict]) -> list[BinStats]:
+    """Rows of sample.csv (group, bin, bin_pairs, label 1/0) -> one BinStats per group and bin present."""
+    cells: dict[tuple[str, str], list[int]] = {}
+    sizes: dict[tuple[str, str], int] = {}
+    for group, name, size, label, _ in _parse(rows):
+        cells.setdefault((group, name), []).append(label)
+        sizes[(group, name)] = size
     return [BinStats(g, n, len(cells[(g, n)]), sum(cells[(g, n)]), sizes[(g, n)])
-            for g in GROUPS for n in names if (g, n) in cells]
+            for g in GROUPS for n in bin_labels() if (g, n) in cells]
+
+
+def recall_table(rows: list[dict], thresholds=config.EVAL_THRESHOLDS) -> list[ThresholdStats]:
+    """Rows of sample.csv (also `confidence`) -> per group present and threshold: weighted recall and precision
+    of the pairs with confidence >= threshold, and their estimated number."""
+    parsed = _parse(rows, with_confidence=True)
+    labelled: dict[tuple[str, str], int] = {}
+    for group, name, *_ in parsed:
+        labelled[(group, name)] = labelled.get((group, name), 0) + 1
+    out = []
+    for g in GROUPS:
+        pairs = [(size / labelled[(group, name)], label, conf)
+                 for group, name, size, label, conf in parsed if group == g]
+        if not pairs:
+            continue
+        true_total = sum(w * label for w, label, _ in pairs)
+        for t in thresholds:
+            kept = [(w, label) for w, label, conf in pairs if conf >= t]
+            kept_w = sum(w for w, _ in kept)
+            kept_true = sum(w * label for w, label in kept)
+            out.append(ThresholdStats(g, t, kept_true / true_total if true_total else None,
+                                      kept_true / kept_w if kept_w else None, kept_w))
+    return out
+
+
+def format_recall(stats: list[ThresholdStats], current: dict[str, float] | None = None) -> list[str]:
+    """`current`: group -> threshold in use, marked with *."""
+    def num(x):
+        return f"{x:.2f}" if x is not None else "-"
+    lines = [f"{'group':<10} {'threshold':>9} {'recall':>7} {'precision':>9} {'est_pairs':>9}"]
+    for s in stats:
+        mark = "*" if current and abs(current.get(s.group, -1) - s.threshold) < 1e-9 else " "
+        lines.append(f"{s.group:<10} {s.threshold:>8.2f}{mark} {num(s.recall):>7} {num(s.precision):>9} "
+                     f"{s.pairs:>9.0f}")
+    return lines
 
 
 def format_table(stats: list[BinStats]) -> list[str]:

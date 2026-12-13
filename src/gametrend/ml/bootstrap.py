@@ -85,8 +85,10 @@ def summary(result: RunResult) -> list[str]:
             quality = f" r2(log)={c.get('r2', float('nan')):.3f} rmse={c['rmse']:.1f} n_eval={c['n_eval']}"
         if r.health is not None:
             h = r.health
-            quality += (f" mae_model={h['mae_model']:.2f} mae_now={h['mae_now']:.2f}"
-                        f" mae_yesterday={h['mae_yesterday']:.2f} n={h['n']}")
+            for k in ("model", "now", "yesterday"):
+                quality += (f" {k}: mae={h[f'mae_{k}']:.2f} rmse={h[f'rmse_{k}']:.2f}"
+                            f" r2(log)={h.get(f'r2_{k}', float('nan')):.3f}")
+            quality += f" n={h['n']}"
         lines.append(f"{r.model}/{r.platform}:{quality or ' no evaluation targets'}")
     return lines
 

@@ -13,7 +13,7 @@ Package A, see [owners](../README.md#owners).
 | module | status | notes |
 |---|---|---|
 | fast backfill (`python -m gametrend.demo backfill`) | in-progress | unit tests; not run on the archive yet |
-| accelerated replay from T0 | in-progress | existing settings of mockapi, ingestion and batch; see [RUNNING.md](../RUNNING.md#running-each-area) |
+| accelerated replay from T0 | in-progress | existing settings of mockapi, ingestion and batch; steps in [DEMO.md](DEMO.md) |
 
 ## Inputs
 
@@ -42,7 +42,7 @@ Package A, see [owners](../README.md#owners).
 
 **Accelerated replay from T0:**
 - The mock starts at `REPLAY_A0 = T0 + 15 min`: its freshness limits for player and vote feeds are at most 15 min ([mockapi § Freshness limits](../mockapi/README.md#freshness-limits)), so it serves no player or vote observation from before T0, and batch never rewrites a backfilled hour. The quarter of an hour after T0 is not replayed.
-- Speed factor `N`: `REPLAY_SPEED = N` (mock), `INGEST_SPEED = N` (ingestion), `BATCH_INTERVAL_S` about `3600 / N` (batch); commands in [RUNNING.md](../RUNNING.md#running-each-area).
+- Speed factor `N`: `REPLAY_SPEED = N` (mock), `INGEST_SPEED = N` (ingestion), `BATCH_INTERVAL_S` about `3600 / N` (batch); steps in [DEMO.md](DEMO.md).
 - With T0 = first archive hour + 3 days, the first daily retraining runs when 3 complete days exist in `game_metrics_hourly` ([ml § Daily retraining](../ml/README.md#training-runs)); `ML_RETRAIN=off` disables it.
 
 ## Code map

@@ -4,8 +4,12 @@ The mock API and the real API take the same request; only the base URL differs (
 Rules: architecture/matching/README.md#data-source-the-mock-api.
 """
 
+import gzip
+import json
 import time
 from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 
@@ -84,3 +88,54 @@ def _new_session() -> requests.Session:
     s = requests.Session()
     s.headers["User-Agent"] = config.USER_AGENT
     return s
+
+
+# ---------------------------------------------------------------- searches answered from the collector archive
+
+SEARCH_FEED = "roblox_search"
+
+
+def latest_answers(records) -> dict[str, dict]:
+    """Collector records of the search feed -> per searchQuery the body of its latest successful (200) answer.
+
+    The same answer the mock serves for that query once its replay time is past the last recording (the search
+    window, architecture/matching/README.md#data-source-the-mock-api). Records of other feeds, failed answers
+    and records without a query are skipped."""
+    best: dict[str, tuple[str, dict]] = {}
+    for r in records:
+        if r.get("feed") != SEARCH_FEED or r.get("status") != 200 or not isinstance(r.get("body"), dict):
+            continue
+        query = parse_qs(urlsplit(r.get("url") or "").query).get("searchQuery")
+        at = r.get("requested_at") or ""
+        if not query:
+            continue
+        if query[0] not in best or at >= best[query[0]][0]:
+            best[query[0]] = (at, r["body"])
+    return {q: body for q, (_, body) in best.items()}
+
+
+def read_search_records(raw_dir: Path):
+    """Every record of raw_dir/roblox_search/date=*/HH.jsonl.gz (thin I/O; unreadable lines are skipped)."""
+    for path in sorted((Path(raw_dir) / SEARCH_FEED).glob("date=*/*.jsonl.gz")):
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    yield json.loads(line)
+                except ValueError:
+                    continue
+
+
+class ArchiveSearcher:
+    """Searches answered from the collector archive instead of the mock: no HTTP, no pace. An unknown query gets
+    an empty result, as from the mock."""
+
+    def __init__(self, answers: dict[str, dict]):
+        self.answers = answers
+
+    @classmethod
+    def from_raw(cls, raw_dir: Path) -> "ArchiveSearcher":
+        return cls(latest_answers(read_search_records(raw_dir)))
+
+    def search(self, query: str) -> list[Hit]:
+        body = self.answers.get(query)
+        return [] if body is None else parse_hits(body)

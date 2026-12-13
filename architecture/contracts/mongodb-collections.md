@@ -150,7 +150,9 @@ Evaluation of the +3 h projection on the evaluation day of a training run, one d
 | `mae_model` | double | MAE in players of `projection_3h` |
 | `mae_now` | double | MAE of the "same as now" baseline |
 | `mae_yesterday` | double | MAE of the "same time yesterday" baseline |
-| `n` | int | number of scored targets |
+| `rmse_model`, `rmse_now`, `rmse_yesterday` | double | RMSE in players of the same three predictors |
+| `r2_model`, `r2_now`, `r2_yesterday` | double | R² of the same three predictors on the `log1p` scale (the scale of the fit, as `r2` of `expected_players`); absent when the targets do not vary |
+| `n` | int | number of scored targets, the same for all three predictors |
 
 ```js
 db.model_health.createIndex({ platform: 1, source: 1, evaluated_at: -1 }, { unique: true })
