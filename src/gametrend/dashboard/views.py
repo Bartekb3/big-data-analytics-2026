@@ -476,6 +476,7 @@ class ModelRow:
     n_eval: int | None
     train_from: datetime | None = None
     train_to: datetime | None = None
+    mae: float | None = None
 
 
 def model_rows(coeffs_docs: list[dict]) -> list[ModelRow]:
@@ -491,7 +492,7 @@ def model_rows(coeffs_docs: list[dict]) -> list[ModelRow]:
         rows.append(ModelRow(model, platform, selected.labels.get((model, platform), "none"),
                              m.source if m else None, m.trained_at if m else None,
                              doc.get("r2"), doc.get("rmse"), doc.get("n_eval"),
-                             doc.get("train_from"), doc.get("train_to")))
+                             doc.get("train_from"), doc.get("train_to"), doc.get("mae")))
     return rows
 
 
@@ -532,21 +533,21 @@ def health_rows(health_docs: list[dict], models: list[ModelRow]) -> list[HealthR
 def model_table(rows: list[ModelRow], health: list[HealthRow] | None = None) -> list[dict]:
     """Per model in use: its source, its training days and evaluation day (data days, not ages: the bootstrap
     model is trained on the whole archive, which a replay passes again), its evaluation as text.
-    expected_players: R², RMSE and n eval from model_coeffs. projection_3h: those of its own evaluation in
+    expected_players: R², RMSE, MAE and n eval from model_coeffs. projection_3h: those of its own evaluation in
     model_health (the health row in use); unavailable without one."""
     in_use = {r.platform: r for r in health or [] if r.in_use}
     out = []
     for r in rows:
         if r.model == PROJECTION_3H:
             h = in_use.get(r.platform)
-            r2, rmse, n = ((fmt_float(h.score("r2", "model"), 3), fmt_float(h.score("rmse", "model"), 1),
-                            fmt_int(h.n)) if h else (UNAVAILABLE,) * 3)
+            r2, rmse, mae, n = ((fmt_float(h.score("r2", "model"), 3), fmt_float(h.score("rmse", "model"), 1),
+                                 fmt_float(h.score("mae", "model"), 1), fmt_int(h.n)) if h else (UNAVAILABLE,) * 4)
         else:
-            r2, rmse, n = fmt_float(r.r2, 3), fmt_float(r.rmse, 1), fmt_int(r.n_eval)
+            r2, rmse, mae, n = fmt_float(r.r2, 3), fmt_float(r.rmse, 1), fmt_float(r.mae, 1), fmt_int(r.n_eval)
         out.append({"model": r.model, "platform": r.platform, "in use": r.source or r.status,
                     "trained on": fmt_day_range(r.train_from, r.train_to),
                     "evaluated on": fmt_day(evaluation_day(r.trained_at)),
-                    "r2": r2, "rmse (players)": rmse, "n eval": n})
+                    "r2": r2, "rmse (players)": rmse, "mae (players)": mae, "n eval": n})
     return out
 
 

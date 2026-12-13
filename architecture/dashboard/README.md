@@ -89,7 +89,8 @@ None.
 | `src/gametrend/dashboard/config.py` | constants (`TRENDING_WINDOW`, `TOP_N`, `STEAM_HORIZONS`, `DEFAULT_STEAM_HORIZON`, `HISTORY_RANGES`, `DEFAULT_HISTORY_RANGE`, `REFRESH_S`), `Settings`, `settings_from_env` (`MONGO_URI`) |
 | `src/gametrend/dashboard/views.py` | pure row building: formatting (`UNAVAILABLE`, `fmt_*`); `freshness`; `current_docs`, `trend_rows`, `genre_options`, `rank_roblox`, `rank_steam`, `trend_table`; `projection_point`, `update_markers`, `history_range`, `last_with_players`; `matched_rows`, `matched_table`, `saturation`, `matches_by_steam`, `steam_ids_of`; `opportunity_rows`, `opportunity_table`; `model_rows`, `health_rows`, `model_table`, `health_table` |
 | `src/gametrend/dashboard/store.py` | `DashboardStore`: read-only MongoDB queries (data times, recent metrics, latest document with players per game, games, matches, models, history) |
-| `src/gametrend/dashboard/app.py` | Streamlit rendering of the four views, navigation, the auto-refreshed fragment, Plotly player chart |
+| `src/gametrend/dashboard/app.py` | Streamlit rendering of the four views, navigation, the auto-refreshed fragment, ECharts player chart (`st.echarts_chart`) |
+| `src/gametrend/dashboard/live.py` | animated elements as inline Streamlit custom components: `live_tiles` (headline tiles), `live_table` (ranking table); values change in place on a rerun, missing values shown as unavailable |
 
 ## Tests
 

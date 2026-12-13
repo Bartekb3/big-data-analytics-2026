@@ -238,21 +238,33 @@ def fit_coeffs(rows: list[Row], names: list[str], fit: Fit, min_rows: int) -> di
 
 # --- evaluation ------------------------------------------------------------------------------------------
 
-def evaluate_expected(coeffs: dict[str, float], rows: list[Row]) -> dict:
-    """`r2` on the log1p scale (the scale of the fit), `rmse` in players, `n_eval`; {} without rows,
-    no `r2` when the targets do not vary."""
-    if not rows:
-        return {}
-    preds = [predict(coeffs, r.features) for r in rows]
+TRAILING_BASELINE = "trailing"   # field suffix of the expected_players baseline
+
+
+def _log_scores(log_preds: list[float], rows: list[Row], suffix: str = "") -> dict:
+    """`mae<suffix>` and `rmse<suffix>` in players (prediction converted with to_players), `r2<suffix>` on the
+    log1p scale; no `r2<suffix>` when the targets do not vary. Rows non-empty."""
     n = len(rows)
-    rmse = math.sqrt(sum((r.players - to_players(p)) ** 2 for r, p in zip(rows, preds)) / n)
+    players = [to_players(p) for p in log_preds]
+    out = {f"mae{suffix}": sum(abs(r.players - p) for r, p in zip(rows, players)) / n,
+           f"rmse{suffix}": math.sqrt(sum((r.players - p) ** 2 for r, p in zip(rows, players)) / n)}
     mean = sum(r.label for r in rows) / n
     ss_tot = sum((r.label - mean) ** 2 for r in rows)
-    ss_res = sum((r.label - p) ** 2 for r, p in zip(rows, preds))
-    out = {"rmse": rmse, "n_eval": n}
     if ss_tot > 0:
-        out["r2"] = 1 - ss_res / ss_tot
+        out[f"r2{suffix}"] = 1 - sum((r.label - p) ** 2 for r, p in zip(rows, log_preds)) / ss_tot
     return out
+
+
+def evaluate_expected(coeffs: dict[str, float], rows: list[Row]) -> dict:
+    """The model (`mae`, `rmse`, `r2`) and the "trailing level" baseline (`mae_trailing`, `rmse_trailing`,
+    `r2_trailing`: the game's trailing level as the prediction, i.e. as many players as over the last 7 days)
+    on the same rows, plus `n_eval`. MAE and RMSE in players, R² on the log1p scale (the scale of the fit);
+    {} without rows, no R² when the targets do not vary."""
+    if not rows:
+        return {}
+    out = _log_scores([predict(coeffs, r.features) for r in rows], rows)
+    out |= _log_scores([r.features["trailing_level"] for r in rows], rows, f"_{TRAILING_BASELINE}")
+    return {**out, "n_eval": len(rows)}
 
 
 PREDICTORS = ("model", "now", "yesterday")   # the projection and its two baselines, field suffixes

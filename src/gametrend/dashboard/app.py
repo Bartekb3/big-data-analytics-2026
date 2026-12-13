@@ -506,6 +506,7 @@ def health_body() -> None:
             "evaluated on": st.column_config.TextColumn("Evaluated on (data day)"),
             "r2": st.column_config.TextColumn("R²", help="On the log scale of the players count."),
             "rmse (players)": st.column_config.TextColumn("RMSE (players)"),
+            "mae (players)": st.column_config.TextColumn("MAE (players)"),
             "n eval": st.column_config.TextColumn("n eval", help="Number of scored targets."),
         }, key="models_table", alt="Models in use per model and platform")
         st.caption("Dates are days of the data, not of the wall clock. The bootstrap model is trained on the whole "

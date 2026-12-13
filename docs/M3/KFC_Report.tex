@@ -88,7 +88,7 @@ We collect only aggregated, public, game-level data and store nothing about indi
 
 %======================================================================
 \section{Business process -- core use case}\label{sec:process}
-The core use case is ``monitor trending Roblox games and find where a trend came from'' (Figure~\ref{fig:bpmn}); it has not changed since Milestone~2. The developer opens \emph{Trending now}, filters it by genre and player count and opens a Roblox game with a high trend score or growth. Its details show the player history, the trend score and the +3\,h projection. If the game has a possible Steam counterpart, the developer reviews that Steam game's growth and the other Roblox games matched to it, which shows how crowded the niche is. Otherwise the trend has no detected Steam origin, and the assessment relies on the Roblox metrics alone. Matching indicates possible counterparts, not verified copying.
+The core use case is ``monitor trending Roblox games and find where a trend came from'' (Figure~\ref{fig:bpmn}); it has not changed since Milestone~2. The developer opens \emph{Trending now}, filters it by genre and player count and opens a Roblox game with a high trend score or growth. Its details show the player history, the trend score and the +3\,h projection. If the game has a possible Steam counterpart, the developer reviews that Steam game's growth and the other Roblox games matched to it, which shows how crowded the niche is. Otherwise the trend has no detected Steam origin, and the assessment relies on the Roblox metrics alone. Matching indicates possible counterparts, not verified copying. The \emph{Steam opportunities} view remains as a supplementary entry point for browsing from the Steam side. Figure~\ref{fig:interaction-overview} shows the same flow across the dashboard and the data platform.
 
 \begin{landscape}
 \begin{figure}[p]
@@ -96,6 +96,15 @@ The core use case is ``monitor trending Roblox games and find where a trend came
 \resizebox{\linewidth}{!}{\input{diagrams/business-process.tikz.tex}}
 \caption{BPMN business process for monitoring a trending Roblox game and tracing its Steam origin (one participant; diamonds are exclusive gateways).}
 \label{fig:bpmn}
+\end{figure}
+\end{landscape}
+
+\begin{landscape}
+\begin{figure}[p]
+\centering
+\resizebox{\linewidth}{!}{\input{diagrams/interaction-overview.tikz.tex}}
+\caption{The core use case of Figure~\ref{fig:bpmn} across the user, the dashboard and the data platform (conceptual notation, not formal BPMN); dashed blue arrows are requests and data between the lanes.}
+\label{fig:interaction-overview}
 \end{figure}
 \end{landscape}
 
@@ -117,6 +126,7 @@ Training input & Parquet master dataset & bootstrap: files built from the archiv
 Expected-players features & day of week & weekend flag & the evaluation day is always a weekday the fit has not seen\\
 Projection features & slope of the last 3\,h & levels 24\,h and 21\,h ago & the slope model lost to the ``same time yesterday'' baseline (Roblox MAE 754 against 541)\\
 Projection evaluation & MAE & MAE, RMSE and $R^2$ for the model and both baselines & MAE alone hides large errors on the largest games\\
+Expected-players evaluation & $R^2$ and RMSE & MAE, RMSE and $R^2$ for the model and a ``trailing level'' baseline & without a baseline, a high $R^2$ does not show what the features add\\
 Clone matching & one threshold; candidates from the tracked set; daily job & two thresholds, tracked 0.3 and untracked 0.6; candidates from \ep{games}; run by hand or after the demo backfill & untracked hits are scored on the title alone; the tracked set rebuild is not built\\
 Dashboard & Plotly; API errors and \ep{ingest\_stats} on \emph{Health}; ranking badge & ECharts in Streamlit; data time and lag per platform on \emph{Health}; no badge & \ep{ingest\_stats} is not written; the badge needs the tracked set\\
 Demo & accelerated replay from the archive start & fast backfill of MongoDB up to T0, then accelerated replay & from an empty database the trend score needs 24\,h and \ep{growth\_24h} needs 24\,h of history\\
@@ -161,11 +171,22 @@ We analysed the recorded archive (Section~\ref{sec:datasets}) after the same par
   \item Steam zeros are often false. The API reported 0 players for 20--40\,\% of the games at once, for about 15~minutes, on four days. About 2\,\% of the scored projection buckets have a false current 0 and 1\,\% a false target 0 (Section~\ref{sec:ml-results}).
 \end{itemize}
 
+\paragraph{Findings for the models.} A detailed analysis (\ep{notebooks/eda\_detailed.ipynb}) compared features and simple forecasts before the models were fixed:
+\begin{itemize}
+  \item Expected players: the game's trailing level carries the model; without it $R^2$ falls from 0.96 to 0.19. Genre, age and like ratio add almost nothing once the level is known, and the visit, favourite and vote counters repeat each other (rank correlation 0.85--0.92).
+  \item The level ``yesterday at the same hour'' lowers the error of this model, but it is left out on purpose: a game that rose yesterday would then count as normal today, and the trend score would hide the trend.
+  \item The time since an update hardly moves a typical game, but a rise of 1.5 times or more follows in about 11\,\% of the hours right after an update against 3--5\,\% a day later.
+  \item +3\,h projection: the autocorrelation of a game's players is about 0.7 after 3\,h, near zero after 12\,h and back to 0.35 (Roblox) and 0.63 (Steam) after 24\,h. The slope of the last 3\,h therefore hurts, because games often turn after a peak, while the two levels from yesterday help together: their ratio describes the change over the next 3\,h, which survives the switch between weekdays and the weekend far better than yesterday's level alone.
+  \item Training days 6--9~Nov are 61--62\,\% weekend rows, while the evaluation days are weekdays; with a single weekend in the archive, weekend effects are uncertain.
+  \item The 10 largest games hold 30\,\% of Roblox and 47\,\% of Steam players, so they dominate MAE and RMSE in players.
+\end{itemize}
+
 %======================================================================
 \section{Data sets}\label{sec:datasets}
 Both sources are free and need no API key. The Roblox Games API is documented as a legacy API (\url{https://create.roblox.com/docs/cloud/legacy}). The Roblox discovery and search endpoints and the Steam store search are undocumented website endpoints. The Steam endpoints are documented at \url{https://partner.steamgames.com/doc/webapi/ISteamUserStats} and \url{https://partner.steamgames.com/doc/webapi/ISteamChartsService}; \ep{appdetails} is described only by the community (\url{https://wiki.teamfortress.com/wiki/User:RJackson/StorefrontAPI}).
 
-The collector recorded both sources from 5~Nov 2026, 19:16 to 11~Nov 2026, 17:00 (UTC), from one IP address. The archive keeps every HTTP attempt unchanged, including 429s, 5xx and network errors, with the request and response timestamps. Table~\ref{tab:datasets} describes each data set; the counts are means over the five full days, 6--10~Nov.
+\subsection{Recorded archive}
+The collector recorded both sources from 5~Nov 2026, 19:16 to 11~Nov 2026, 17:00 (UTC), from one IP address. All responses are JSON over HTTPS, except the Steam store search, which returns HTML inside JSON. The archive keeps every HTTP attempt unchanged, including 429s, 5xx and network errors, with the request and response timestamps. Table~\ref{tab:datasets} describes each data set; the counts are means over the five full days, 6--10~Nov.
 
 {\small
 \begin{longtable}{L{2.2cm} L{2.8cm} L{1.6cm} L{2.1cm} L{6.1cm}}
@@ -187,22 +208,48 @@ Steam details (\eu{api/appdetails}) & metadata of a Steam game & 4--26 (187 on d
 \bottomrule
 \end{longtable}}
 
-The stream feeds deliver about 2.29M records per day, or 26.5 records per second. The archive holds 1,641 distinct Roblox games and takes about 3.4\,GB of gzip-compressed JSON Lines, 94\,\% of it the Roblox games feed. Failed requests are rare: 11 HTTP 429 and 56 network errors in 167,021 Roblox games calls (0.04\,\%). Only 640 of 3,119 distinct top-20 Roblox search hits (21\,\%) were also polled through \ep{/v1/games}, so the rest have no \ep{created}, description or player history; matching treats them as untracked hits (Section~\ref{sec:matching}).
+The stream feeds deliver about 2.29M records per day, or 26.5 records per second; the Roblox games feed alone delivers 965 records per minute. The archive holds 1,641 distinct Roblox games and takes about 3.4\,GB of gzip-compressed JSON Lines, 94\,\% of it the Roblox games feed. The producers turn each record into one Kafka event and add a \ep{meta} event only when metadata changes, so Kafka receives about 2.3M events per day. The infrastructure estimate of 3M events per day assumed a 60\,s cycle for all 1,640 games; with 50 IDs per call and one call per 3\,s, a cycle over all of them takes about 100\,s.
+
+\subsection{Data quality}\label{sec:quality}
+We checked the archive for errors, gaps, missing values and suspicious values (Table~\ref{tab:quality}). The pipeline follows one rule for all of them: a missing value is an absent field, never 0 or an empty string, and 0 players is a valid observation.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{L{3.6cm} Y L{5.2cm}}
+\toprule
+\textbf{Issue} & \textbf{Measured in the archive} & \textbf{Handling}\\
+\midrule
+Failed requests & Roblox games: 11 HTTP 429 and 56 network errors in 167,021 calls (0.04\,\%); votes: 31 network errors in 49,529 calls; Steam players: 40 network errors in 382,515 calls & retried with back-off; the mock replays the recorded error windows, so the producers are tested on them\\
+Collection gap & 9~Nov has about 2\,h less recording than the other full days (26,284 instead of 28,800 games calls) & the mock answers \ep{503 no-data}; growth without a reference within 15\,min stays absent\\
+Steam games without player statistics & 1,672 answers (0.44\,\%) are HTTP 404 with \ep{result: 42} & no \ep{players} event; missing is not zero\\
+Zero players & 177,231 of 8.2M Roblox game records (2.2\,\%) have \ep{playing = 0} & kept as valid observations; $\log(1+x)$ handles them\\
+Empty descriptions & 0.4\,\% of Roblox game records; the search API returns no descriptions at all & the field is left out of \ep{meta}; matching then uses the title score alone\\
+Search hits without details & only 640 of 3,119 distinct top-20 Roblox search hits (21\,\%) were also polled through \ep{/v1/games}, so the rest have no \ep{created}, \ep{description} or player history in the archive & matching scores these hits on the title alone and the dashboard shows them in grey (Section~\ref{sec:matching})\\
+Repeated observations & the mock returns the same observation when polled faster than the recording & the producers skip an observation already sent\\
+Duplicates after replays & producer restarts and Kafka re-reads write the same event again & Parquet keeps copies; readers drop exact copies, and the speed layer rejects older or equal observations\\
+Release dates & Steam returns free text (e.g.\ ``Feb 26, 2025'', ``Q1 2027'', ``To be announced'') & converted to \ep{YYYY-MM-DD}; a value that is not a full date, or the date of an unreleased game, is left out\\
+\bottomrule
+\end{tabularx}
+\caption{Data quality of the recorded archive.}
+\label{tab:quality}
+\end{table}
+
+Two limitations remain. The archive covers about 6 days, so the bootstrap run trains on 4 of them and the daily retraining has at most 6 training days (Section~\ref{sec:ml}), and the ranking lists and search are undocumented endpoints that may change. The recorded responses stay in the archive, so a changed endpoint does not invalidate the data already collected.
 
 %======================================================================
 \section{System architecture}\label{sec:architecture}
-GameTrend Radar follows the lambda architecture (Figure~\ref{fig:architecture}). Kafka feeds two independent paths. The speed layer updates 5-minute metrics, the trend score and the projection within one micro-batch. The batch layer archives every event in an immutable master dataset, recomputes hourly aggregates from it and retrains the models once per day of data. Both paths write to the serving layer, MongoDB, which the dashboard reads. Since Milestone~2 the speed scoring, both training runs, clone matching, the dashboard and the demo backfill have been built; only the tracked set rebuild is still planned.
+GameTrend Radar follows the lambda architecture (Figure~\ref{fig:architecture}). Kafka feeds two independent paths. The speed layer updates 5-minute metrics, the trend score and the projection within one micro-batch. The batch layer archives every event in an immutable master dataset, recomputes hourly aggregates from it and retrains the models once per day of data. Both paths write to the serving layer, MongoDB, which the dashboard reads. Kafka keeps events for 72--96\,h, so any reprocessing of older history reads the Parquet master dataset, not Kafka; the hourly aggregates read days of history from it. Since Milestone~2 the speed scoring, both training runs, clone matching, the dashboard and the demo backfill have been built; only the tracked set rebuild is still planned.
 
 
-\paragraph{Data flows.} The producers poll the mock API, which replays the recorded archive with the paths of the real APIs, and send validated JSON events to two Kafka topics. The speed job reads both topics, reads the history and the current models from MongoDB once per micro-batch, and writes 5-minute metrics and game metadata. The batch process runs a cycle of three steps: the Parquet sink, the hourly aggregates with the retention sweep, and the daily retraining. Clone matching reads the Steam candidates from MongoDB, searches Roblox through the mock API or directly in the archive, and rebuilds \ep{bv\_matches}. The dashboard only reads MongoDB.
+\paragraph{Data flows.} The producers poll the mock API, which replays the recorded archive with the paths of the real APIs, and send validated JSON events to two Kafka topics. The speed job reads both topics, reads the history and the current models from MongoDB once per micro-batch, and writes 5-minute metrics and game metadata. The batch process runs a cycle of three steps: the Parquet sink, the hourly aggregates with the retention sweep, and the daily retraining. Clone matching reads the Steam candidates from MongoDB, searches Roblox through the mock API or directly in the archive, and rebuilds \ep{bv\_matches}. The dashboard only reads MongoDB. It reads player history through one shared function, which takes each hour from the 5-minute documents if they still exist and from the hourly document otherwise, so a chart has neither gaps nor double counts at the retention boundary.
 
 \paragraph{Models in the serving path.} Two runs write models. The bootstrap run trains on the archive once, before any replay, and its output file \ep{infra/models/bootstrap.json} is committed; the \ep{mongo-init} container loads it at every start of the stack. The daily retraining writes models with \ep{source = retrain}. The speed job and the dashboard choose per model and platform the latest retrained model, and the bootstrap model only when there is none. A model whose coefficients do not match the feature functions counts as no model, so a broken document never produces a score.
 
-\paragraph{Consistency between layers.} The speed and batch layers call the same Python functions for buckets, growth and visit deltas, and speed and ml call the same feature and prediction functions. A value computed live therefore equals the value recomputed in batch for the same input, and a model is applied with exactly the features it was trained on. The hourly value from batch is authoritative, because the speed layer computes visit deltas in arrival order.
+\paragraph{Consistency between layers.} The speed and batch layers call the same Python functions for buckets, growth and visit deltas, and speed and ml call the same feature and prediction functions. A value computed live therefore equals the value recomputed in batch for the same input, and a model is applied with exactly the features it was trained on. The hourly value from batch is authoritative: the speed layer computes visit deltas in arrival order, and a bucket that arrives after a later bucket of the same game makes its live delta too high. In normal operation this does not happen, since all events of a game share one Kafka partition.
 
 \paragraph{Failure handling.} The speed job fails fast on any MongoDB error other than a rejected older write; Docker restarts it up to 5 times and Spark repeats the micro-batch from the checkpoint. Conditional upserts make the repeat harmless: a write matches only if the stored \ep{observed\_at} is older. The batch cycle isolates its steps, so a failing aggregate or retraining step does not stop archiving; Kafka keeps events only 72\,h, while aggregates and models can be recomputed. A failed retraining leaves the previous model in use.
 
-\paragraph{Deployment.} Everything runs on one computer. Kafka runs as one KRaft broker (\ep{apache/kafka:3.7.0}, 1\,GB) and MongoDB as a single-node replica set (\ep{mongo:7.0.16}, 1\,GB), which the multi-document transactions of the batch layer, the retraining and matching require. Spark runs in local mode: \ep{speed} (2\,GB) and \ep{batch} (2.5\,GB) are containers of one image. The mock API, the producers and the dashboard run as Python 3.11 processes on the host; the script \ep{run\_app.ps1} starts the whole stack. Table~\ref{tab:tech} lists the technologies.
+\paragraph{Deployment.} Everything runs on one computer with Docker Compose. Kafka runs as one KRaft broker (\ep{apache/kafka:3.7.0}, 1\,GB) and MongoDB as a single-node replica set (\ep{mongo:7.0.16}, 1\,GB), which the multi-document transactions of the batch layer, the retraining and matching require. Init containers create the Kafka topics and the MongoDB indexes from the contracts at every start, and \ep{mongo-init} also loads the bootstrap model. Spark runs in local mode: \ep{speed} (2\,GB) and \ep{batch} (2.5\,GB) are separate containers of one image, \ep{gametrend-spark:dev}, each with driver and executors in one JVM. The mock API, the producers and the dashboard run as Python 3.11 processes on the host; the script \ep{run\_app.ps1} starts the whole stack. Table~\ref{tab:tech} lists the technologies.
 
 \begin{table}[H]
 \centering\small
@@ -230,7 +277,7 @@ Orchestration & Docker Compose; \ep{batch} loop with a fixed pause; \ep{run\_app
 \begin{figure}[p]
 \centering
 \resizebox{\linewidth}{!}{\input{diagrams/architecture.tikz.tex}}
-\caption{Solution architecture on 13~Dec 2026 with the lambda layers marked: solid, tinted boxes and arrows are implemented, the dashed box and arrows are planned, and the dotted arrow is the implemented but unused live mode.}
+\caption{Solution architecture with the lambda layers marked: solid, tinted boxes and arrows are implemented, the dashed box and arrows are planned, and the dotted arrow is the implemented but unused live mode.}
 \label{fig:architecture}
 \end{figure}
 \end{landscape}
@@ -239,30 +286,62 @@ Orchestration & Docker Compose; \ep{batch} loop with a fixed pause; \ep{run\_app
 \section{Data preprocessing}\label{sec:preprocessing}
 
 \subsection{Conceptual data model}\label{sec:model}
-The central entity is a game, identified by \ep{(platform, id)} (Figure~\ref{fig:datamodel}). Player, vote and ranking observations are facts in time; a metadata version is a snapshot of descriptive attributes. The 5-minute metrics and the hourly aggregates group the observations of one game in one time bucket. A match links one Steam game with one Roblox game. Models are trained per model, platform and training run; each projection model has one evaluation. Observations are Kafka events and rows of the Parquet master dataset; all other entities are MongoDB collections.
+The central entity is a game, identified by \ep{(platform, id)}, where \ep{id} is a Roblox universe ID or a Steam app ID (Figure~\ref{fig:datamodel}). Every observation from the APIs belongs to one game and one observation time. Player, vote and ranking observations are facts in time; a metadata version is a snapshot of descriptive attributes that changes rarely. The 5-minute metrics and the hourly aggregates are derived entities: each groups the observations of one game in one time bucket. A match links one Steam game with one Roblox game, so Steam and Roblox games form a many-to-many relation through matches. Models are trained per model, platform and training run and are not linked to single games; each training run of a projection model produces one evaluation.
 
 \begin{figure}[H]
 \centering
-\resizebox{0.85\textwidth}{!}{\input{diagrams/data-model.tikz.tex}}
-\caption{Conceptual data model with relationship cardinalities.}
+\resizebox{0.92\textwidth}{!}{\input{diagrams/data-model.tikz.tex}}
+\caption{Conceptual data model of GameTrend Radar with relationship cardinalities.}
 \label{fig:datamodel}
 \end{figure}
 
-\subsection{Acquisition}\label{sec:acq-strategy}
-The collector records the live APIs into the raw archive and never parses the responses, so a parsing bug in a later stage can be fixed and the archive replayed. Each API group has a measured minimum interval between requests, 1--3\,s; errors 429, 5xx and network errors are retried up to 6 times with exponential back-off. The mock API serves the archive on a replay clock $A = A_0 + (\text{wall time} - \text{start}) \cdot \text{speed}$ and answers each request with the latest observation recorded at or before $A$. The producers then:
+The model maps to storage as follows. Observations are Kafka events and rows of the Parquet master dataset. Metadata versions keep only the latest version in the MongoDB collection \ep{games}. Derived entities, matches, tracked entries, models and evaluations are MongoDB collections (Section~\ref{sec:schema}).
+
+\subsection{Acquisition strategy}\label{sec:acq-strategy}
+Acquisition has two stages: a collector that records the live APIs, and producers that turn API responses into Kafka events. Both are Python services using \ep{requests}; the producers send to Kafka with \ep{confluent-kafka}.
+
+\paragraph{Collector.} The collector runs six jobs, each in its own thread with its own cadence. Discovery jobs find games: the Roblox ranking lists every 15\,min, the Steam chart and new-release lists every 6\,h, and a daily Roblox search for each Steam clone candidate. Snapshot jobs poll the discovered games, at most 3,000 Roblox and 500 Steam IDs. Every response is appended unchanged to a JSON Lines file per feed and UTC hour, which is gzip-compressed when the hour closes (compression ratio 3.6 on the games feed). The collector never parses responses, so a parsing bug in a later stage can be fixed and the archive replayed.
+
+\paragraph{API limits.} We measured the limits on 2 Nov 2026 and set one minimum interval between request starts per API group (Table~\ref{tab:limits}). Errors 429, 5xx and network errors are retried up to 6 times with exponential back-off and jitter (5\,s doubling, at most 120\,s); other statuses are final. With these intervals, 7 minutes of continuous polling gave no 429.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{L{4.0cm} L{2.0cm} Y}
+\toprule
+\textbf{API group} & \textbf{Interval} & \textbf{Reason}\\
+\midrule
+Roblox games & 3\,s & the header allows 300 req/min, but a hidden limit returns 429 after about 550 IDs in a burst\\
+Roblox votes & 1\,s & header: 200 req/min; separate budget from the games API\\
+Roblox ranking lists, search & 1\,s & headers: 120 req/min and 4 req/s\\
+Steam Web API & 1\,s & no header; 4 req/s worked\\
+Steam store & 2\,s & about 200 \ep{appdetails} requests per 5\,min\\
+\bottomrule
+\end{tabularx}
+\caption{Minimum interval between request starts per API group.}
+\label{tab:limits}
+\end{table}
+
+\paragraph{Mock API.} The mock API serves the archive over HTTP with the paths and parameters of the real endpoints. It has a replay clock $A = A_0 + (\text{wall time} - \text{start}) \cdot \text{speed}$, and it answers each request with the latest recorded observation made at or before $A$. Polling faster therefore returns the same observation again, never a later one. Every item carries its original observation time in a \ep{\_mock.observed\_at} field, and every response carries $A$ in the header \ep{X-Mock-Time}. The mock also replays the recorded error windows (429, 5xx, network errors) and can inject random errors for tests.
+
+\paragraph{Producers.} One \ep{producers} process runs one loop per source. Every 60\,s it refreshes the list of IDs. For each stream source it sends one request every $\max(\text{pace}, \min(\text{cycle}/N, 14\,\text{s}))$ seconds, where $N$ is the number of requests in one round over all IDs. With 1,155 Roblox IDs that is one games request every 3\,s and one votes request every 12.5\,s. Each request starts on schedule, without waiting for the previous answer, with a 10\,s timeout. The producers then:
 \begin{enumerate}
-  \item parse each response into events of the Kafka contract and keep only the listed fields;
-  \item take the event time from the original observation time of the record;
-  \item drop events later than the replay clock, because one future timestamp would move every data-time cutoff downstream;
-  \item skip an observation already sent and send a \ep{meta} event only when the metadata changed;
-  \item validate every event with the shared contract check and drop the invalid ones;
-  \item send the event keyed by game ID, so all events of a game land in one partition.
+  \item parse each response into events of the Kafka contract (Section~\ref{sec:schema}) and keep only the listed fields;
+  \item take the event time \ep{ts} from \ep{\_mock.observed\_at} on the mock, or from the request time on the live APIs;
+  \item drop events whose \ep{ts} is later than \ep{X-Mock-Time}, because one future timestamp would move every data-time cutoff downstream;
+  \item skip an observation already sent (same \ep{observed\_at} per endpoint and ID) and send a \ep{meta} event only when the metadata changed;
+  \item validate every event with the shared contract check and drop and count the invalid ones;
+  \item send the event keyed by game ID, with the \ep{murmur2\_random} partitioner, so all events of a game land in one partition as with the Java clients.
 \end{enumerate}
+The producers count requests, sent, dropped, failed and erroneous records per feed and log the counts every minute. Writing these counters to \ep{ingest\_stats} is planned.
 
-\subsection{Stream and batch transformation}\label{sec:transform}
-\paragraph{Speed layer.} One Structured Streaming query reads both topics and hands each micro-batch (at most 50,000 records) to Python code. The code validates each record, keeps the latest observation per game and 5-minute bucket, and computes \ep{new\_visits} and the growth over 1\,h, 3\,h and 24\,h. The growth reference is the observation nearest to the current time minus the horizon, at most 15\,min away; without one the growth is absent. For Roblox games the job then computes the trend score, and for both platforms the +3\,h projection, with the features of Section~\ref{sec:ml-data}. The trailing level and the like ratio come from one MongoDB aggregation over the hourly documents of the last 7 days.
+\subsection{Transformation steps}\label{sec:transform}
+Events pass three transformation paths after Kafka, one per consumer.
 
-\paragraph{Batch layer.} The Parquet sink archives every valid event, with nullable integer columns so a missing value never becomes 0. Each cycle computes the closed hours from the master dataset, starting two hours before the latest hour already in MongoDB, so late events of the last two hours are included. Exact copies are dropped first; each hour is written in one MongoDB transaction. A retention sweep then deletes 5-minute documents older than 14 days (48\,h in the demo), but only for games that have an hourly document for that hour.
+\paragraph{Speed layer.} One Spark Structured Streaming query reads both topics and hands each micro-batch (at most 50,000 records) to Python code in \ep{foreachBatch}. The code validates each record with the same contract check as the producers and groups observations into 5-minute buckets per game. Within a bucket the latest observation wins; ties are decided by the values, never by arrival order. It then computes \ep{new\_visits} (the visit delta to the previous bucket, absent after a counter reset or a gap over 1\,h) and the growth over 1\,h, 3\,h and 24\,h. The growth reference is the observation nearest to the current time minus the horizon, at most 15\,min away. History comes from one MongoDB query per platform and micro-batch. Writes are conditional upserts: a write matches only if the stored \ep{observed\_at} is older, so a replayed or late event never overwrites newer data. For Roblox games the job then computes the trend score, and for both platforms the +3\,h projection, with the features of Section~\ref{sec:ml-data} and the models chosen in Section~\ref{sec:architecture}. The trailing level and the like ratio come from one MongoDB aggregation over the hourly documents of the last 7 days.
+
+\paragraph{Parquet sink.} The batch layer archives every valid event of both topics in the master dataset. The sink is a Structured Streaming query with the \ep{availableNow} trigger: each hourly cycle archives what Kafka holds at its start and stops. Records are validated with the shared contract check and converted to rows inside \ep{mapInPandas}, with nullable integer columns so a missing value never becomes 0. The Parquet columns are derived from the contract check's schema, so the contract is defined once.
+
+\paragraph{Hourly aggregates and retention.} Each cycle computes the closed hours from the master dataset, starting two hours before the latest hour already in MongoDB, so late events of the last two hours are included. Exact copies are dropped first; then each game is aggregated with \ep{applyInPandas}, using the same metric functions as the speed layer, so live and hourly numbers agree. Each hour is written in one MongoDB transaction, so the dashboard never reads a half-written hour. After the aggregates succeed, a retention sweep deletes 5-minute documents older than 14 days (48\,h in the demo), but only for games that have an hourly document for that hour. ``Now'' for the cutoff is the latest event time in Parquet. The last step of the cycle is the daily retraining (Section~\ref{sec:ml}).
 
 \subsection{Preprocessing for the models}\label{sec:ml-data}
 Both models train on hourly rows in the shape of \ep{game\_metrics\_hourly}, joined with \ep{games}. Table~\ref{tab:features} defines the features; the bold rows changed since Milestone~2.
@@ -306,28 +385,49 @@ The expected-players model excludes the game's own recent growth, since the tren
 \]
 where a trend score above 1 means more players than expected for the game's context, not a rising game; growth gives the direction.
 
-\subsection{Storage}\label{sec:storage}
-Each store holds one view of the data for a fixed time (Table~\ref{tab:storage}). Parquet is the immutable master dataset from which every aggregate can be recomputed. MongoDB holds only what the dashboard and the speed layer read.
+\subsection{Storage strategy}\label{sec:storage}
+Each store holds one view of the data for a fixed time (Table~\ref{tab:storage}). Kafka is the buffer between acquisition and processing. Parquet is the immutable master dataset from which every derived value can be recomputed. MongoDB holds only what the dashboard and the speed layer read.
 
 \begin{table}[H]
 \centering\small
-\begin{tabularx}{\textwidth}{L{3.2cm} L{3.6cm} Y L{2.4cm}}
+\begin{tabularx}{\textwidth}{L{3.2cm} L{4.0cm} Y L{2.4cm}}
 \toprule
-\textbf{Store} & \textbf{Format} & \textbf{Content} & \textbf{Retention}\\
+\textbf{Store} & \textbf{Format} & \textbf{Content and layout} & \textbf{Retention}\\
 \midrule
-Raw archive & JSON Lines, gzip & every HTTP attempt, unchanged & whole project\\
-Kafka 3.7 & JSON, key = game ID & \ep{roblox.snapshots} (3 partitions), \ep{steam.players} (1 partition) & 72--96\,h\\
-Parquet master dataset & Parquet, Snappy & all events, partitioned by \ep{platform} and UTC \ep{date}; append-only & whole project\\
-MongoDB 7 & BSON, unique compound index per collection & \ep{game\_metrics} (5-min), \ep{game\_metrics\_hourly}, \ep{games}, \ep{bv\_matches}, \ep{model\_coeffs}, \ep{model\_health} & 14 days (5-min), whole project (rest)\\
+Raw archive & JSON Lines, gzip, per feed and UTC hour & every HTTP attempt, unchanged & whole project\\
+Kafka 3.7 & JSON, key = game ID & topic \ep{roblox.snapshots} (3 partitions), \ep{steam.players} (1 partition); broker time as record timestamp, so old replayed events do not expire at once & 72--96\,h\\
+Parquet master dataset & Parquet, Snappy & one wide table of all events, partitioned by \ep{platform} and UTC \ep{date} of \ep{ts}; append-only, copies kept and removed by readers & whole project\\
+MongoDB 7 & BSON documents, unique compound index per collection & 5-minute metrics, hourly aggregates, metadata, matches, models & 14 days (5-min), whole project (rest)\\
 \bottomrule
 \end{tabularx}
 \caption{Storage layers.}
 \label{tab:storage}
 \end{table}
 
+\subsection{Data schema}\label{sec:schema}
+\paragraph{Kafka topics.} The topic \ep{roblox.snapshots} carries the kinds \ep{game}, \ep{votes}, \ep{sort} and \ep{meta}, and \ep{steam.players} carries \ep{players} and \ep{meta}; their fields are the event fields in Table~\ref{tab:datasets}. Every event also has \ep{kind}, \ep{ts} (ISO-8601 UTC) and \ep{id}. Every field is required, except in \ep{meta} events, where only \ep{name} is required.
+
+\paragraph{MongoDB collections.} Each collection has a unique compound index on its key fields, and every write is an upsert on that key. Since Milestone~2, \ep{model\_coeffs} and \ep{model\_health} have the field \ep{source} in their key, so a bootstrap and a retrained model of the same day are kept apart.
+
+{\small
+\begin{longtable}{L{3.0cm} L{9.6cm} L{2.9cm}}
+\toprule
+\textbf{Collection} & \textbf{Main fields} & \textbf{Written by}\\
+\midrule\endhead
+\ep{game\_metrics} & key \ep{platform, id, ts}; \ep{observed\_at, votes\_observed\_at, players, visits, new\_visits, favorites, updated, up, down, growth\_1h, growth\_3h, growth\_24h, trend\_score, projection\_3h} & speed (5\,min), batch (deletes)\\
+\ep{game\_metrics\_hourly} & key \ep{platform, id, hour\_ts}; \ep{players, peak\_players, new\_visits, updated, up, down} & batch (hourly)\\
+\ep{games} & key \ep{platform, id}; \ep{name, genre\_l1, genre\_l2, genres, description, created, released, observed\_at} & speed\\
+\ep{tracked\_games} & key \ep{platform, id}; \ep{is\_clone\_candidate, poll\_minutes} & batch (planned)\\
+\ep{bv\_matches} & key \ep{steam\_id, roblox\_id}; \ep{confidence, title\_score, desc\_score, matched\_at, roblox\_name, search\_players} & matching (per run)\\
+\ep{model\_coeffs} & key \ep{model, platform, source, trained\_at}; \ep{coeffs, preprocessing, train\_from, train\_to, r2, rmse, n\_eval} & ml (daily), \ep{mongo-init} (bootstrap)\\
+\ep{model\_health} & key \ep{platform, source, evaluated\_at}; MAE, RMSE and $R^2$ of the model and both baselines, \ep{n} & ml (daily), \ep{mongo-init} (bootstrap)\\
+\ep{ingest\_stats} & key \ep{feed, ts}; \ep{ok, dropped, errors} & producers (planned)\\
+\bottomrule
+\end{longtable}}
+
 %======================================================================
 \section{Analytical module}\label{sec:analytics}
-The analytical module has three parts: the two regression models, clone matching, and the dashboard that presents their results. Table~\ref{tab:tasks} shows the role of batch and stream processing in each task.
+The analytical module has three parts: the two regression models, clone matching, and the dashboard that presents their results. Table~\ref{tab:tasks} shows the role of batch and stream processing in each task. The pattern is the same for both models: the batch layer trains on hourly history, and the speed layer applies the latest coefficients to every 5-minute document.
 
 {\small
 \begin{longtable}{L{2.8cm} L{2.6cm} L{5.0cm} L{4.6cm}}
@@ -339,7 +439,7 @@ The analytical module has three parts: the two regression models, clone matching
 \textbf{Task} & \textbf{Type} & \textbf{Batch processing} & \textbf{Stream processing}\\
 \midrule\endhead
 Growth and visits & descriptive metrics & authoritative hourly values from Parquet & 1\,h/3\,h/24\,h growth and visit deltas per 5-min bucket\\
-Trend score & regression (expected players) & bootstrap training; daily retraining with $R^2$ and RMSE on the evaluation day & score = actual / expected players for each Roblox document\\
+Trend score & regression (expected players) & bootstrap training; daily retraining with MAE, RMSE and $R^2$ against a baseline on the evaluation day & score = actual / expected players for each Roblox document\\
 +3\,h projection & regression (short-term forecast) & bootstrap training; daily retraining with MAE, RMSE and $R^2$ against two baselines & projection for each 5-min document\\
 Clone matching & entity matching by text similarity & search, scoring, \ep{bv\_matches} rebuild (by hand) & none\\
 Saturation & aggregation & none & at query time in the dashboard\\
@@ -354,7 +454,7 @@ Both models are Spark MLlib linear regressions with an intercept, fitted by ordi
 \paragraph{Daily retraining.} Each batch cycle takes as $E$ the latest day whose end plus 3\,h is covered by closed hours, in event time, never the wall clock. It trains a model and platform only when no retrained model exists for this $E$, so a restart is safe and a failed pair is retried alone. The variable \ep{ML\_RETRAIN=off} switches the step off, so the demo keeps the bootstrap model. During one replay the model changes a few times, so scores of different days come from different models.
 
 \subsection{Model evaluation}\label{sec:ml-results}
-We evaluated the bootstrap models on 10~Nov (Table~\ref{tab:ml-results}). For the expected-players model, $R^2$ is computed on the log scale, where the model is fitted, and RMSE in players. For the projection, the target of every 5-minute bucket of $E$ is the actual player count 3\,h later. The model competes with two baselines on exactly the same targets: \emph{same as now} (current players) and \emph{same time yesterday} (players 24\,h before the target).
+We evaluated the bootstrap models on 10~Nov (Table~\ref{tab:ml-results}). $R^2$ is computed on the log scale, where the models are fitted, and MAE and RMSE in players. The expected-players model competes with a \emph{trailing level} baseline on the same rows: the game's mean $\log(1+\text{players})$ over the last 7 days, i.e.\ as many players as in the past week. For the projection, the target of every 5-minute bucket of $E$ is the actual player count 3\,h later. The model competes with two baselines on exactly the same targets: \emph{same as now} (current players) and \emph{same time yesterday} (players 24\,h before the target).
 
 \begin{table}[H]
 \centering\small
@@ -362,7 +462,8 @@ We evaluated the bootstrap models on 10~Nov (Table~\ref{tab:ml-results}). For th
 \toprule
 \textbf{Model} & \textbf{Predictor} & \textbf{MAE} & \textbf{RMSE} & \textbf{$R^2$ (log)} & \textbf{n}\\
 \midrule
-Expected players, Roblox & model & -- & 8,313 & 0.956 & 36,333\\
+Expected players, Roblox & model & \textbf{1,210} & \textbf{8,313} & \textbf{0.956} & 36,333\\
+ & trailing level & 1,610 & 9,093 & 0.934 & \\
 \midrule
 +3\,h projection, Roblox & model & \textbf{452} & 4,628 & \textbf{0.983} & 375,447\\
  & same as now & 872 & 5,466 & 0.963 & \\
@@ -377,18 +478,18 @@ Expected players, Roblox & model & -- & 8,313 & 0.956 & 36,333\\
 \label{tab:ml-results}
 \end{table}
 
-\paragraph{Expected players.} The model explains 95.6\,\% of the variance of $\log(1+\text{players})$ on an unseen day. The trailing level carries it, with a coefficient of 1.00. The weekend coefficient is 0.40, so the model expects about 50\,\% more players on a weekend ($e^{0.40} \approx 1.49$); without the weekend flag the same run gave $R^2 = 0.940$. Genre, age and like ratio change little. RMSE in players is high because a few games with over $10^5$ players dominate it.
+\paragraph{Expected players.} The model explains 95.6\,\% of the variance of $\log(1+\text{players})$ on an unseen day. The trailing level carries it, with a coefficient of 1.00, but the model beats the trailing level alone on every metric: MAE is 25\,\% lower (1,210 against 1,610) and $R^2$ rises from 0.934 to 0.956. The weekend coefficient is 0.40, so the model expects about 50\,\% more players on a weekend ($e^{0.40} \approx 1.49$); without the weekend flag the same run gave $R^2 = 0.940$. Genre, age and like ratio change little. RMSE in players is high because a few games with over $10^5$ players dominate it.
 
 \paragraph{Projection, Roblox.} The model beats both baselines on MAE, by 19\,\% against ``same time yesterday'' (452 against 555), and has the highest $R^2$. Its RMSE is 22\,\% higher than that of ``same time yesterday'', so the model makes larger errors on a few of the largest games. The dashboard shows the projection of every game, so the typical error that MAE measures matters more here.
 
 \paragraph{Projection, Steam.} The model beats ``same as now'' but loses to ``same time yesterday'' by 19\,\% on MAE. False zeros of the Steam API cause the loss (Section~\ref{sec:eda}): with a false current 0 the model projects almost 0, and a false target 0 counts as a large error. These buckets carry about 28\,\% of the model's error. On buckets with neither, the model and ``same time yesterday'' are level (MAE 1,145 against 1,177). Treating a Steam zero as missing unless the whole hour is zero is planned (Section~\ref{sec:status}).
 
 \subsection{Clone matching}\label{sec:matching}
-Matching links Steam games released at most 90 days before the data time (175 candidates) with Roblox games returned by a search for the Steam title. The collector searched 146 of the candidates, with 40 hits per query and 3,744 distinct Roblox games; the other 29 became candidates after the last search and get no hits. The job normalises the titles (bracketed tags, emoji and punctuation removed, lower case, a short list of genre words such as ``simulator'' or ``tycoon'' removed) and computes
+Matching links Steam games released at most 90 days before the data time (175 candidates) with Roblox games returned by a search for the Steam title. The collector searched 146 of the candidates, with 40 hits per query and 3,744 distinct Roblox games; the other 29 became candidates after the last search and get no hits. The Steam title, description and release date come from \ep{appdetails} (172 of 175 candidates have them), and the search results come from the archive through the mock API, so no data has to be fetched again. The job normalises the titles (bracketed tags, emoji and punctuation removed, lower case, a short list of genre words such as ``simulator'' or ``tycoon'' removed) and computes
 \[
 \text{confidence} = 0.5 \cdot s_{\text{title}} + 0.5 \cdot s_{\text{desc}},
 \]
-where $s_{\text{title}}$ is the fuzzy token-set ratio of the titles and $s_{\text{desc}}$ the TF--IDF cosine similarity of the descriptions. A tracked hit, that is a Roblox game we poll, has a description and \ep{created}; the job drops it when it was created before the Steam release. An untracked hit has neither, so its confidence is $s_{\text{title}}$ alone and the date rule cannot be applied. A run rebuilds \ep{bv\_matches} in one transaction and leaves it unchanged when any search fails.
+where $s_{\text{title}}$ is the fuzzy token-set ratio of the titles and $s_{\text{desc}}$ the TF--IDF cosine similarity of the descriptions. A tracked hit, that is a Roblox game we poll, has a description and \ep{created}; the job drops it when it was created before the Steam release. An untracked hit has neither, so its confidence is $s_{\text{title}}$ alone and the date rule cannot be applied; the same holds for a tracked hit with an empty description. Untracked matches have more false positives, because an older Roblox game with a similar title passes without the date rule. Pairs at or above the threshold of their group go to \ep{bv\_matches}. A run rebuilds \ep{bv\_matches} in one transaction and leaves it unchanged when any search fails.
 
 \paragraph{Evaluation.} We labelled a stratified sample of 63 pairs: per group, up to 10 pairs from each confidence bin of width 0.1 above 0.5 and 5 below 0.5, with a fixed seed (Table~\ref{tab:match-bins}). Bins were sampled evenly, not in proportion to their size, so each labelled pair is weighted by the number of pairs of its bin when we estimate recall and precision for a threshold (Table~\ref{tab:match-thr}). Recall is relative to the pairs the search returned; a clone the search never found is not counted.
 
@@ -444,6 +545,7 @@ The Streamlit dashboard presents the results in four views (Figures~\ref{fig:sho
   \item \emph{Steam opportunities} lists Steam games released in the last 90 days with growth and saturation, that is the number of matched Roblox games and their total players. Untracked matched games are shown in grey with the single player count from the search.
   \item \emph{Health} shows the data time, the lag of each platform, the model in use per model and platform with its age and quality, and the projection MAE against both baselines for the bootstrap and the retrained model.
 \end{itemize}
+The core use case navigates through three screens: from \emph{Trending now} to the details of a Roblox game, from there to one of its possible Steam counterparts, and from the Steam game back to any tracked Roblox counterpart. Every table of possible Roblox counterparts shows two kinds of rows. A tracked game opens its full details. An untracked game is shown in grey, with the player count from the search result and a note that it is a single reading; it has no history. Saturation counts both kinds and states how many matched games are untracked and how many have no player count. A Roblox game without a Steam match shows its own metrics and \emph{No Steam match found}. The dashboard labels matches as \emph{possible counterparts}, since the heuristic does not verify copying, and reruns the live views every 60\,s.
 
 \begin{figure}[H]
 \centering
@@ -475,36 +577,40 @@ The Streamlit dashboard presents the results in four views (Figures~\ref{fig:sho
 
 %======================================================================
 \section{Implementation status and remaining tasks}\label{sec:status}
-All parts of the analytical module exist and run on the replayed archive (Table~\ref{tab:status}). The demo starts from a backfilled MongoDB and replays the archive 60 times faster than real time.
+All parts of the analytical module exist and run on the replayed archive (Table~\ref{tab:status}). The demo starts from a backfilled MongoDB and replays the archive faster than real time.
 
 {\small
 \begin{longtable}{L{3.1cm} L{2.0cm} L{10.5cm}}
-\caption{Status per area on 13~Dec 2026.}\label{tab:status}\\
+\caption{Status per area.}\label{tab:status}\\
 \toprule
-\textbf{Area} & \textbf{Status} & \textbf{Done}\\
+\textbf{Area} & \textbf{Status} & \textbf{Done / planned}\\
 \midrule\endfirsthead
 \toprule
-\textbf{Area} & \textbf{Status} & \textbf{Done}\\
+\textbf{Area} & \textbf{Status} & \textbf{Done / planned}\\
 \midrule\endhead
-Collector, mock API & implemented & raw archive of 5--11 Nov 2026, replay clock, all endpoints, error replay\\
-Ingestion & implemented & producers for all stream and metadata feeds, rate limiter, back-off, contract validation\\
-Infrastructure & implemented & Kafka and MongoDB with init containers, bootstrap model load, Spark image, volumes\\
-Speed layer & implemented & buckets, growth, visit deltas, trend score, projection, guarded upserts\\
-Batch layer & partly & Parquet sink, hourly aggregates, retention sweep, daily retraining step\\
-ML & implemented & archive dataset, bootstrap run, daily retraining, evaluation\\
-Matching & implemented & search, scoring, \ep{bv\_matches} rebuild, labelling export, evaluation\\
-Dashboard & implemented & four views, auto-refresh\\
-Demo & implemented & fast backfill with matching, accelerated replay, start script\\
+Collector & implemented & six jobs, raw archive of 5--11 Nov 2026, archive summary\\
+Mock API & implemented & replay clock, all endpoints, error replay and injection, reference client that checks the 15\,s rule, search window for matching\\
+Ingestion & implemented & producers for all stream and metadata feeds, rate limiter, back-off, contract validation; planned: \ep{ingest\_stats} in MongoDB, reading \ep{tracked\_games}\\
+Infrastructure & implemented & Kafka and MongoDB with init containers, bootstrap model load in \ep{mongo-init}, Spark image, volumes, memory limits, start script \ep{run\_app.ps1}\\
+Speed layer & implemented & buckets, growth, visit deltas, guarded upserts, model selection, trend score, projection\\
+Batch layer & partly & Parquet sink, hourly aggregates, retention sweep, daily retraining step; planned: daily tracked set rebuild, scheduling of matching\\
+Common & implemented & metric functions, contract check, retention cutoff, shared history read, data time, model features and prediction\\
+ML & implemented & archive dataset, bootstrap run on 6--9~Nov with evaluation on 10~Nov, daily retraining from MongoDB, \ep{model\_coeffs}, \ep{model\_health}\\
+Matching & implemented & search through the mock, scoring of tracked and untracked hits, two thresholds, \ep{bv\_matches} rebuild, labelling export, evaluation on 63 labelled pairs; planned: daily schedule\\
+Dashboard & implemented & four views (Section~\ref{sec:presentation}), auto-refresh in data time\\
+Demo & implemented & fast backfill of MongoDB up to T0 with matching, accelerated replay, start script\\
 \bottomrule
 \end{longtable}}
 
 The remaining tasks, in order of priority:
 \begin{enumerate}
   \item Treat a Steam zero as missing unless the whole hour is zero. The rule changes the metric definitions of the speed and batch layers, then both projection models are retrained.
+  \item Improve the models until they beat their baselines on every platform. The Steam projection still loses to ``same time yesterday'' (Section~\ref{sec:ml-results}). Candidates from the analysis: the capped formula ``now times yesterday's change'' as a third baseline or as the projection itself, removing the expected-players features that add nothing, and training on more than one weekend.
   \item Build the daily tracked set rebuild in the batch layer and let the producers read \ep{tracked\_games}. Matching then takes its candidates from the tracked set.
   \item Schedule matching in the batch cycle instead of running it by hand.
   \item Write the producers' counters to \ep{ingest\_stats} and show the API errors on \emph{Health}.
   \item Label more untracked pairs, since the threshold choice rests on 7 positive untracked pairs.
+  \item Move the master dataset from a Docker volume to HDFS. A single-node cluster (one namenode, one datanode, replication factor 1) runs in Docker Compose, and the batch layer starts only after the namenode leaves safe mode. The batch layer then lists the date partitions through the Hadoop file system API instead of the local file system. The master dataset path stays configurable, so the local volume remains a fallback. The cluster needs about 1--1.5~GB of extra memory.
 \end{enumerate}
 
 %======================================================================
@@ -515,38 +621,37 @@ The remaining tasks, in order of priority:
 \toprule
 \textbf{Risk} & \textbf{Likelihood} & \textbf{Mitigation}\\
 \midrule
-Undocumented Roblox endpoints change or break & Medium & The pipeline runs on the recorded archive, so a change affects only new recordings.\\
+Undocumented Roblox endpoints (\ep{explore-api}, \ep{search-api}) change or break & Medium & The archive keeps the recorded responses; the pipeline runs on the archive, so a change affects only new recordings.\\
+HTTP 429 from Roblox & High (measured) & Per-group pacing from measured limits, back-off with jitter, 50 IDs per call. Replays from the archive are not rate-limited.\\
 Archive of only 6 days & High (known) & Bootstrap on 4 days, evaluation on a fifth; retraining needs at least 2 complete training days.\\
 False Steam zeros & High (measured) & Zero references are excluded from the projection; the zero rule is planned (Section~\ref{sec:status}).\\
-Spark local mode out of memory & Medium & \ep{maxOffsetsPerTrigger} of 50,000 (speed) and 500,000 (sink); fixed container limits.\\
-Matching false positives & High for untracked hits & Matches are labelled \emph{possible counterparts}; untracked ones are shown in grey with a single reading.\\
+Spark local-mode out of memory on large micro-batches & Medium & \ep{maxOffsetsPerTrigger} of 50,000 (speed) and 500,000 (sink); fixed driver memory and container limits.\\
+Clone matching false positives above threshold & Medium; High for untracked hits & Precision measured on 63 labelled pairs, separately for tracked and untracked hits; one threshold per group in configuration; matches labelled \emph{possible counterparts}, untracked ones shown in grey with a single reading.\\
 \bottomrule
 \end{tabularx}}
 
 %======================================================================
 \section{Use of GenAI tools}\label{sec:genai}
-We use Claude Code as a coding agent, with a shared \ep{AGENTS.md} file that holds the rules every agent follows: data contracts, area boundaries, tests with every piece of logic, and documentation updated only after the authors verify the code. Before each module we wrote a plan with the main design choices and refined it with a \emph{grilling} skill: the agent asks one question at a time and proposes an option with its recommendation. We accepted, changed or rejected each proposal; the corrections in the plans of the models, matching and the dashboard came from us. The agent then wrote the code, the unit tests and the updates of the \ep{architecture/} documents. We ran every command, checked the results and decided when a module worked. \todo{state whether GenAI was used for this report, the tests document and the presentation}
+We use Claude Code with a shared \ep{CLAUDE.md} file that holds the rules every agent follows. We follow a documentation-first approach: all data contracts and area plans are written in the \ep{architecture/} folder, by authors before any code and the agent implements against them. Before implementation, we refine each plan with a \emph{grill-me} skill, which questions the design and finds potential problems. All architectural decisions were made entirely by the authors.
 
 %======================================================================
-\section{Team contributions}\label{sec:team}
-\todo{fill in the actual contribution of each member to the software, the EDA, the report, the tests document and the presentation; the allocation of Milestone~2 no longer matches the work done}
-
+\noindent\begin{minipage}{\textwidth}
+\section{Team and task allocation}\label{sec:team}
+Each area has one owner (O) and up to three supporters (S).\par\vspace{6pt}
 {\centering\small
+\newcommand{\own}{\cellcolor{lightblue}\textbf{O}}
 \begin{tabularx}{\textwidth}{Y >{\centering\arraybackslash}p{2.1cm} >{\centering\arraybackslash}p{2.1cm} >{\centering\arraybackslash}p{2.1cm} >{\centering\arraybackslash}p{2.1cm}}
 \toprule
-\textbf{Deliverable} & \textbf{Bart\l{}omiej Borycki} & \textbf{Micha\l{} Iwaniuk} & \textbf{Jan Cwalina} & \textbf{Mi\l{}osz Choda\'n}\\
+\textbf{Area} & \textbf{Bart\l{}omiej Borycki} & \textbf{Micha\l{} Iwaniuk} & \textbf{Jan Cwalina} & \textbf{Mi\l{}osz Choda\'n}\\
 \midrule
-Collector, mock API, ingestion & & & & \\
-Infrastructure, demo & & & & \\
-Speed and batch layers & & & & \\
-EDA & & & & \\
-ML models & & & & \\
-Clone matching & & & & \\
-Dashboard & & & & \\
-Report & & & & \\
-Tests document & & & & \\
-Presentation & & & & \\
+Ingestion (collector, mock API, producers, Kafka topics) & S & & \own & \\
+Speed layer (Structured Streaming, shared metric code) & \own & & S & S\\
+Batch layer (Parquet sink, hourly aggregates, retention, tracked set) & \own & S & & \\
+ML models and clone matching (MLlib, \ep{rapidfuzz}, TF--IDF) & S & \own & & S\\
+Serving and dashboard (MongoDB, Streamlit) & S & & & \own\\
+Compose, Spark image, integration, demo & S & S & S & \own\\
 \bottomrule
 \end{tabularx}\par}
+\end{minipage}
 
 \end{document}

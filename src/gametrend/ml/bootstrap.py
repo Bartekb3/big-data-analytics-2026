@@ -82,7 +82,10 @@ def summary(result: RunResult) -> list[str]:
         c = r.coeffs
         quality = ""
         if "n_eval" in c:
-            quality = f" r2(log)={c.get('r2', float('nan')):.3f} rmse={c['rmse']:.1f} n_eval={c['n_eval']}"
+            for label, s in (("model", ""), ("trailing", "_trailing")):
+                quality += (f" {label}: mae={c[f'mae{s}']:.1f} rmse={c[f'rmse{s}']:.1f}"
+                            f" r2(log)={c.get(f'r2{s}', float('nan')):.3f}")
+            quality += f" n_eval={c['n_eval']}"
         if r.health is not None:
             h = r.health
             for k in ("model", "now", "yesterday"):

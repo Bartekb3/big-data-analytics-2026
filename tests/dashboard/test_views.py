@@ -392,14 +392,14 @@ def test_model_table_projection_metrics_from_its_evaluation_in_use():
                                     models)
     t = {(r["model"], r["platform"]): r for r in views.model_table(models, health_rows)}
     assert (t["projection_3h", "steam"]["r2"], t["projection_3h", "steam"]["rmse (players)"],
-            t["projection_3h", "steam"]["n eval"]) == ("0.912", "12.3", "500")
+            t["projection_3h", "steam"]["mae (players)"], t["projection_3h", "steam"]["n eval"]) == ("0.912", "12.3", "1.0", "500")
 
 
 def test_model_table_formats_expected_players_evaluation():
     rows = [views.ModelRow("expected_players", "roblox", "bootstrap", "bootstrap", NOW + timedelta(days=2),
-                           0.9563, 8313.17, 36333)]
+                           0.9563, 8313.17, 36333, mae=1234.56)]
     t = {(r["model"], r["platform"]): r for r in views.model_table(rows)}["expected_players", "roblox"]
-    assert (t["r2"], t["rmse (players)"], t["n eval"]) == ("0.956", "8313.2", "36,333")
+    assert (t["r2"], t["rmse (players)"], t["mae (players)"], t["n eval"]) == ("0.956", "8313.2", "1234.6", "36,333")
 
 
 def test_fmt_day_range_single_day_and_missing():

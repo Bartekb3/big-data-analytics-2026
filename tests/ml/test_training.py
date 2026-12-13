@@ -139,18 +139,24 @@ def test_other_fit_errors_propagate():
 
 # --- evaluation ------------------------------------------------------------------------------------------
 
-def test_expected_evaluation_r2_on_log_scale_and_rmse_in_players():
+def test_expected_evaluation_r2_on_log_scale_and_errors_in_players():
     coeffs = {"intercept": 0.0, "x": 1.0}
-    rows = [Row(1, utc(10, 0), {"x": math.log1p(9)}, math.log1p(9), 9),      # exact
-            Row(2, utc(10, 0), {"x": math.log1p(99)}, math.log1p(103), 103)]  # predicts 99, actual 103
+    # the model predicts x, the baseline predicts the trailing level
+    rows = [Row(1, utc(10, 0), {"x": math.log1p(9), "trailing_level": math.log1p(19)}, math.log1p(9), 9),
+            Row(2, utc(10, 0), {"x": math.log1p(99), "trailing_level": math.log1p(103)}, math.log1p(103), 103)]
     out = evaluate_expected(coeffs, rows)
     assert out["n_eval"] == 2
+    assert out["mae"] == pytest.approx((0 + 4) / 2)
     assert out["rmse"] == pytest.approx(math.sqrt((0 + 4 ** 2) / 2))
     mean = (math.log1p(9) + math.log1p(103)) / 2
     ss_tot = (math.log1p(9) - mean) ** 2 + (math.log1p(103) - mean) ** 2
     assert out["r2"] == pytest.approx(1 - (math.log1p(103) - math.log1p(99)) ** 2 / ss_tot)
+    assert out["mae_trailing"] == pytest.approx((10 + 0) / 2)
+    assert out["rmse_trailing"] == pytest.approx(math.sqrt((10 ** 2 + 0) / 2))
+    assert out["r2_trailing"] == pytest.approx(1 - (math.log1p(9) - math.log1p(19)) ** 2 / ss_tot)
     assert evaluate_expected(coeffs, []) == {}
-    assert "r2" not in evaluate_expected(coeffs, rows[:1])  # one row: targets do not vary
+    one = evaluate_expected(coeffs, rows[:1])  # one row: targets do not vary
+    assert "r2" not in one and "r2_trailing" not in one and one["mae_trailing"] == pytest.approx(10)
 
 
 def _bucket(gid, ts, players):
@@ -210,7 +216,7 @@ def test_train_run_documents():
     assert set(ep["coeffs"]) == set(ep["preprocessing"]["features"]) | {"intercept"}
     assert ep["trained_at"] == day_end(E) == datetime(2026, 11, 11, tzinfo=timezone.utc)
     assert (ep["train_from"], ep["train_to"]) == (utc(6, 0), utc(9, 0))
-    assert ep["source"] == "bootstrap" and ep["n_eval"] > 0 and "r2" in ep and "rmse" in ep
+    assert ep["source"] == "bootstrap" and ep["n_eval"] > 0 and {"r2", "rmse", "mae", "mae_trailing", "rmse_trailing", "r2_trailing"} <= ep.keys()
     assert result.results[0].health is None
     for r in result.results[1:]:
         assert r.coeffs["preprocessing"] == {"features": projection_names()}

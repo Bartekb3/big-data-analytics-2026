@@ -132,7 +132,8 @@ Model coefficients and preprocessing.
 | `coeffs` | object | `{ <feature>: <coefficient>, intercept: <double> }`, feature names in [Model features](#model-features) |
 | `preprocessing` | object | `{ features: [<feature>, ...], genre_levels: [<genre_l1>, ...] }`: the features the model was trained with, and (`expected_players` only) the genre levels seen in the training rows |
 | `train_from`, `train_to` | Date | first and last training day (00:00 UTC) |
-| `r2`, `rmse`, `n_eval` | double, double, int | `expected_players` evaluation on the evaluation day: `r2` on the log1p scale (the scale of the fit), `rmse` in players (prediction converted with `max(0, exp(prediction) - 1)`), number of scored rows; all absent when the evaluation day has no scorable rows, `r2` also absent when the scored targets do not vary |
+| `r2`, `rmse`, `mae`, `n_eval` | double, double, double, int | `expected_players` evaluation on the evaluation day: `r2` on the log1p scale (the scale of the fit), `rmse` and `mae` in players (prediction converted with `max(0, exp(prediction) - 1)`), number of scored rows; all absent when the evaluation day has no scorable rows, `r2` also absent when the scored targets do not vary |
+| `r2_trailing`, `rmse_trailing`, `mae_trailing` | double | `expected_players` only: the same scores, on the same rows, of the "trailing level" baseline (the feature `trailing_level` as the prediction: as many players as over the last 7 days); absent under the same conditions |
 
 ```js
 db.model_coeffs.createIndex({ model: 1, platform: 1, source: 1, trained_at: -1 }, { unique: true })
