@@ -128,6 +128,8 @@ Expected-players evaluation & $R^2$ and RMSE & MAE, RMSE and $R^2$ for the model
 Clone matching & one threshold; candidates from the tracked set; daily job & two thresholds, tracked 0.3 and untracked 0.6; candidates from \ep{games}; run by hand or after the demo backfill & untracked hits are scored on the title alone; the tracked set rebuild is not built\\
 Dashboard & Plotly; API errors and \ep{ingest\_stats} on \emph{Health}; ranking badge & ECharts in Streamlit; data time and lag per platform on \emph{Health}; no badge & \ep{ingest\_stats} is not written; the badge needs the tracked set\\
 Demo & accelerated replay from the archive start & fast backfill of MongoDB up to T0, then accelerated replay & from an empty database the trend score needs 24\,h and \ep{growth\_24h} needs 24\,h of history\\
+Batch storage & Parquet on a Docker volume & Parquet on HDFS (one name node, one data node locally) & a volume of one machine neither scales nor survives the loss of the disk; HDFS scales by adding data nodes and keeps block replicas\\
+Live mode & IDs from the tracked set (planned) & live mode reads the IDs from the collector's ID list; tested against the real APIs & the tracked set that was to supply the IDs is not built\\
 \bottomrule
 \end{longtable}}
 
@@ -275,7 +277,7 @@ Orchestration & Docker Compose; \ep{batch} loop with a fixed pause; \ep{run\_app
 \begin{figure}[p]
 \centering
 \resizebox{\linewidth}{!}{\input{diagrams/architecture.tikz.tex}}
-\caption{Solution architecture with the lambda layers marked: solid, tinted boxes and arrows are implemented, the dashed box and arrows are planned, and the dotted arrow is the live mode, implemented and tested against the real APIs but not used in the demo.}
+\caption{Solution architecture with the lambda layers marked: solid, tinted boxes and arrows are implemented, the dashed box and arrows are planned, and the dotted arrows are implemented but not used in the demo: the live mode, tested against the real APIs with the collector's ID list, and the copy of the raw archive into HDFS.}
 \label{fig:architecture}
 \end{figure}
 \end{landscape}

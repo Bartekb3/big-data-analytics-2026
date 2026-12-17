@@ -1,4 +1,5 @@
 % Solution architecture (lambda), state of Milestone 3. Implemented: solid border, tinted fill. Planned: dashed border, white fill, PLANNED tag.
+% Dotted: implemented flows the demo does not use (live mode, copy of the raw archive into HDFS).
 \begin{tikzpicture}[
   font=\sffamily\small,
   box/.style={rectangle, rounded corners=3pt, draw=#1, fill=#1!12, thick, align=center, minimum height=1.25cm, text width=3.3cm},
@@ -30,7 +31,7 @@
 % ---------------- batch layer
 \node[box=kfcteal] (sink) at (16.4,0) {\textbf{Parquet sink}\\Spark, \texttt{availableNow},\\every cycle};
 \node[box=kfcteal, plan] (track) at (21.4,0) {\textbf{Tracked set}\\daily rebuild};
-\node[db=kfcteal] (master) at (16.4,-3.4) {\textbf{Master dataset}\\Parquet + Snappy\\on HDFS, append-only};
+\node[db=kfcteal, text width=3.3cm, minimum height=1.9cm] (master) at (16.4,-3.4) {\textbf{HDFS 3.4}\\master dataset\\(Parquet + Snappy,\\append-only);\\raw archive copy};
 \node[box=kfcteal] (agg) at (21.4,-3.4) {\textbf{Hourly aggregates,}\\\textbf{retention sweep}\\Spark batch, every cycle};
 \node[box=kfcteal] (match) at (16.4,-6.9) {\textbf{Clone matching}\\Roblox search,\\title + TF--IDF scoring};
 \node[box=kfcteal] (retrain) at (21.4,-6.9) {\textbf{Daily retraining}\\Spark MLlib,\\step of the batch cycle};
@@ -56,7 +57,8 @@
 \draw[arr] (raw) -- (boot);
 \draw[arr] (raw.south west) -- (fill.north east);
 \draw[arr] (mock.east) -- node[lab, pos=0.45, below right]{HTTP, same paths\\as the real APIs} (prod.south west);
-\draw[altarr] (api.east) -- node[lab, pos=0.45, above right]{live mode\\(tested, not used in the demo)} (prod.north west);
+\draw[altarr] (api.east) -- node[lab, pos=0.45, above right]{live mode, IDs from the\\collector's ID list\\(tested, not used in the demo)} (prod.north west);
+\draw[altarr] (raw.south east) -- ++(0.5,-0.5) |- node[lab, pos=0.75, below]{archive copy (one command)} ([yshift=-0.55cm]master.west);
 \draw[arr] (prod) -- node[lab, above]{JSON events} (kafka);
 \draw[arr] (kafka.north) |- node[lab, pos=0.75, above]{micro-batches} (speed.west);
 \draw[arr] (kafka.east) -- (sink.west);
@@ -78,5 +80,6 @@
 \node[tag] at (l2.north east) {PLANNED};
 \draw[arr] ([yshift=-0.9cm]l1.south west) -- node[lab, below]{implemented flow} ++(2.6,0);
 \draw[parr] ([yshift=-0.9cm]l2.south west) -- node[lab, below]{planned flow} ++(2.6,0);
+\draw[altarr] ([yshift=-1.9cm]l1.south west) -- node[lab, below]{implemented, not used in the demo} ++(6.0,0);
 \node[font=\sffamily\bfseries, anchor=south west] at ([yshift=0.15cm]l1.north west) {Legend};
 \end{tikzpicture}
