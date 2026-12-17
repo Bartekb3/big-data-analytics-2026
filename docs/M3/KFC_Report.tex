@@ -239,7 +239,7 @@ Two limitations remain. The archive covers about 6 days, so the bootstrap run tr
 GameTrend Radar follows the lambda architecture (Figure~\ref{fig:architecture}). Kafka feeds two independent paths. The speed layer updates 5-minute metrics, the trend score and the projection within one micro-batch. The batch layer archives every event in an immutable master dataset, recomputes hourly aggregates from it and retrains the models once per day of data. Both paths write to the serving layer, MongoDB, which the dashboard reads. Kafka keeps events for 72--96\,h, so any reprocessing of older history reads the Parquet master dataset, not Kafka; the hourly aggregates read days of history from it. Since Milestone~2 the speed scoring, both training runs, clone matching, the dashboard and the demo backfill have been built; only the tracked set rebuild is still planned.
 
 
-\paragraph{Data flows.} The producers poll the mock API, which replays the recorded archive with the paths of the real APIs, and send validated JSON events to two Kafka topics. The speed job reads both topics, reads the history and the current models from MongoDB once per micro-batch, and writes 5-minute metrics and game metadata. The batch process runs a cycle of three steps: the Parquet sink, the hourly aggregates with the retention sweep, and the daily retraining. Clone matching reads the Steam candidates from MongoDB, searches Roblox through the mock API or directly in the archive, and rebuilds \ep{bv\_matches}. The dashboard only reads MongoDB. It reads player history through one shared function, which takes each hour from the 5-minute documents if they still exist and from the hourly document otherwise, so a chart has neither gaps nor double counts at the retention boundary.
+\paragraph{Data flows.} The producers poll the mock API, which replays the recorded archive with the paths of the real APIs, and send validated JSON events to two Kafka topics. In live mode the same code polls the real APIs; the demo uses the mock. The speed job reads both topics, reads the history and the current models from MongoDB once per micro-batch, and writes 5-minute metrics and game metadata. The batch process runs a cycle of three steps: the Parquet sink, the hourly aggregates with the retention sweep, and the daily retraining. Clone matching reads the Steam candidates from MongoDB, searches Roblox through the mock API or directly in the archive, and rebuilds \ep{bv\_matches}. The dashboard only reads MongoDB. It reads player history through one shared function, which takes each hour from the 5-minute documents if they still exist and from the hourly document otherwise, so a chart has neither gaps nor double counts at the retention boundary.
 
 \paragraph{Models in the serving path.} Two runs write models. The bootstrap run trains on the archive once, before any replay, and its output file \ep{infra/models/bootstrap.json} is committed; the \ep{mongo-init} container loads it at every start of the stack. The daily retraining writes models with \ep{source = retrain}. The speed job and the dashboard choose per model and platform the latest retrained model, and the bootstrap model only when there is none. A model whose coefficients do not match the feature functions counts as no model, so a broken document never produces a score.
 
@@ -247,7 +247,7 @@ GameTrend Radar follows the lambda architecture (Figure~\ref{fig:architecture}).
 
 \paragraph{Failure handling.} The speed job fails fast on any MongoDB error other than a rejected older write; Docker restarts it up to 5 times and Spark repeats the micro-batch from the checkpoint. Conditional upserts make the repeat harmless: a write matches only if the stored \ep{observed\_at} is older. The batch cycle isolates its steps, so a failing aggregate or retraining step does not stop archiving; Kafka keeps events only 72\,h, while aggregates and models can be recomputed. A failed retraining leaves the previous model in use.
 
-\paragraph{Deployment.} Everything runs on one computer with Docker Compose. Kafka runs as one KRaft broker (\ep{apache/kafka:3.7.0}, 1\,GB) and MongoDB as a single-node replica set (\ep{mongo:7.0.16}, 1\,GB), which the multi-document transactions of the batch layer, the retraining and matching require. Init containers create the Kafka topics and the MongoDB indexes from the contracts at every start, and \ep{mongo-init} also loads the bootstrap model. Spark runs in local mode: \ep{speed} (2\,GB) and \ep{batch} (2.5\,GB) are separate containers of one image, \ep{gametrend-spark:dev}, each with driver and executors in one JVM. The mock API, the producers and the dashboard run as Python 3.11 processes on the host; the script \ep{run\_app.ps1} starts the whole stack. Table~\ref{tab:tech} lists the technologies.
+\paragraph{Deployment.} Everything runs on one computer with Docker Compose. Kafka runs as one KRaft broker (\ep{apache/kafka:3.7.0}, 1\,GB) and MongoDB as a single-node replica set (\ep{mongo:7.0.16}, 1\,GB), which the multi-document transactions of the batch layer, the retraining and matching require. Init containers create the Kafka topics and the MongoDB indexes from the contracts at every start, and \ep{mongo-init} also loads the bootstrap model. The master dataset lives in HDFS (\ep{apache/hadoop:3.4.1}): one name node and one data node, 512\,MB each; the batch layer starts only when the data node is live and HDFS has left safe mode. Spark runs in local mode: \ep{speed} (2\,GB) and \ep{batch} (2.5\,GB) are separate containers of one image, \ep{gametrend-spark:dev}, each with driver and executors in one JVM. The mock API, the producers and the dashboard run as Python 3.11 processes on the host; the script \ep{run\_app.ps1} starts the whole stack. Table~\ref{tab:tech} lists the technologies.
 
 \begin{table}[H]
 \centering\small
@@ -257,7 +257,7 @@ GameTrend Radar follows the lambda architecture (Figure~\ref{fig:architecture}).
 \midrule
 Acquisition & Python 3.11, \ep{requests}, raw archive in JSON Lines + gzip, mock API on the standard-library HTTP server\\
 Messaging & Apache Kafka 3.7 (KRaft, one broker), \ep{confluent-kafka}\\
-Batch storage & Parquet + Snappy on a Docker volume\\
+Batch storage & Parquet + Snappy on HDFS 3.4 (one name node, one data node)\\
 Stream processing & Spark 3.5 Structured Streaming (PySpark, local mode), \ep{pymongo}\\
 Batch processing & Spark 3.5 batch with \ep{mapInPandas}/\ep{applyInPandas}, pandas\\
 Machine learning & Spark MLlib \ep{LinearRegression} (ordinary least squares)\\
@@ -275,7 +275,7 @@ Orchestration & Docker Compose; \ep{batch} loop with a fixed pause; \ep{run\_app
 \begin{figure}[p]
 \centering
 \resizebox{\linewidth}{!}{\input{diagrams/architecture.tikz.tex}}
-\caption{Solution architecture with the lambda layers marked: solid, tinted boxes and arrows are implemented, the dashed box and arrows are planned, and the dotted arrow is the implemented but unused live mode.}
+\caption{Solution architecture with the lambda layers marked: solid, tinted boxes and arrows are implemented, the dashed box and arrows are planned, and the dotted arrow is the live mode, implemented and tested against the real APIs but not used in the demo.}
 \label{fig:architecture}
 \end{figure}
 \end{landscape}
@@ -321,7 +321,7 @@ Steam store & 2\,s & about 200 \ep{appdetails} requests per 5\,min\\
 
 \paragraph{Mock API.} The mock API serves the archive over HTTP with the paths and parameters of the real endpoints. It has a replay clock $A = A_0 + (\text{wall time} - \text{start}) \cdot \text{speed}$, and it answers each request with the latest recorded observation made at or before $A$. Polling faster therefore returns the same observation again, never a later one. Every item carries its original observation time in a \ep{\_mock.observed\_at} field, and every response carries $A$ in the header \ep{X-Mock-Time}. The mock also replays the recorded error windows (429, 5xx, network errors) and can inject random errors for tests.
 
-\paragraph{Producers.} One \ep{producers} process runs one loop per source. Every 60\,s it refreshes the list of IDs. For each stream source it sends one request every $\max(\text{pace}, \min(\text{cycle}/N, 14\,\text{s}))$ seconds, where $N$ is the number of requests in one round over all IDs. With 1,155 Roblox IDs that is one games request every 3\,s and one votes request every 12.5\,s. Each request starts on schedule, without waiting for the previous answer, with a 10\,s timeout. The producers then:
+\paragraph{Producers.} One \ep{producers} process runs one loop per source. Every 60\,s it refreshes the list of IDs: from the mock, or in live mode from the ID list of the collector, until the planned tracked set replaces both. For each stream source it sends one request every $\max(\text{pace}, \min(\text{cycle}/N, 14\,\text{s}))$ seconds, where $N$ is the number of requests in one round over all IDs. With 1,155 Roblox IDs that is one games request every 3\,s and one votes request every 12.5\,s. Each request starts on schedule, without waiting for the previous answer, with a 10\,s timeout. The producers then:
 \begin{enumerate}
   \item parse each response into events of the Kafka contract (Section~\ref{sec:schema}) and keep only the listed fields;
   \item take the event time \ep{ts} from \ep{\_mock.observed\_at} on the mock, or from the request time on the live APIs;
@@ -330,7 +330,7 @@ Steam store & 2\,s & about 200 \ep{appdetails} requests per 5\,min\\
   \item validate every event with the shared contract check and drop and count the invalid ones;
   \item send the event keyed by game ID, with the \ep{murmur2\_random} partitioner, so all events of a game land in one partition as with the Java clients.
 \end{enumerate}
-The producers count requests, sent, dropped, failed and erroneous records per feed and log the counts every minute. Writing these counters to \ep{ingest\_stats} is planned.
+The producers count requests, sent, dropped, failed and erroneous records per feed and log the counts every minute. Writing these counters to \ep{ingest\_stats} is planned. A test runs the producers in live mode against the real APIs, and another writes their events to a real Kafka broker and reads them back; both are described in the test documentation.
 
 \subsection{Transformation steps}\label{sec:transform}
 Events pass three transformation paths after Kafka, one per consumer.
@@ -384,7 +384,7 @@ The expected-players model excludes the game's own recent growth, since the tren
 where a trend score above 1 means more players than expected for the game's context, not a rising game; growth gives the direction.
 
 \subsection{Storage strategy}\label{sec:storage}
-Each store holds one view of the data for a fixed time (Table~\ref{tab:storage}). Kafka is the buffer between acquisition and processing. Parquet is the immutable master dataset from which every derived value can be recomputed. MongoDB holds only what the dashboard and the speed layer read.
+Each store holds one view of the data for a fixed time (Table~\ref{tab:storage}). Kafka is the buffer between acquisition and processing. Parquet is the immutable master dataset from which every derived value can be recomputed. It is stored in HDFS, which splits files into blocks and keeps replicas of each block on several data nodes, so it scales by adding data nodes and survives the loss of a node. The local deployment has one data node and replication factor~1; a cluster needs three or more data nodes, replication factor~3 and a standby name node, with no change to the code, because the jobs only see the \ep{hdfs://} path. The raw archive can be copied into HDFS with one command; the mock API, the backfill and the archive dataset read its local copy. MongoDB holds only what the dashboard and the speed layer read.
 
 \begin{table}[H]
 \centering\small
@@ -588,8 +588,8 @@ All parts of the analytical module exist and run on the replayed archive (Table~
 \midrule\endhead
 Collector & implemented & six jobs, raw archive of 5--11 Nov 2026, archive summary\\
 Mock API & implemented & replay clock, all endpoints, error replay and injection, reference client that checks the 15\,s rule, search window for matching\\
-Ingestion & implemented & producers for all stream and metadata feeds, rate limiter, back-off, contract validation; planned: \ep{ingest\_stats} in MongoDB, reading \ep{tracked\_games}\\
-Infrastructure & implemented & Kafka and MongoDB with init containers, bootstrap model load in \ep{mongo-init}, Spark image, volumes, memory limits, start script \ep{run\_app.ps1}\\
+Ingestion & implemented & producers for all stream and metadata feeds, rate limiter, back-off, contract validation, live mode with IDs from the collector's ID list; planned: \ep{ingest\_stats} in MongoDB, reading \ep{tracked\_games}\\
+Infrastructure & implemented & Kafka and MongoDB with init containers, bootstrap model load in \ep{mongo-init}, HDFS for the master dataset, Spark image, volumes, memory limits, start script \ep{run\_app.ps1}\\
 Speed layer & implemented & buckets, growth, visit deltas, guarded upserts, model selection, trend score, projection\\
 Batch layer & partly & Parquet sink, hourly aggregates, retention sweep, daily retraining step; planned: daily tracked set rebuild, scheduling of matching\\
 Common & implemented & metric functions, contract check, retention cutoff, shared history read, data time, model features and prediction\\
@@ -607,7 +607,6 @@ The remaining tasks, in order of priority:
   \item Schedule matching in the batch cycle instead of running it by hand.
   \item Write the producers' counters to \ep{ingest\_stats} and show the API errors on \emph{Health}.
   \item Label more untracked pairs, since the threshold choice rests on 7 positive untracked pairs.
-  \item Move the master dataset from a Docker volume to HDFS. A single-node cluster (one namenode, one datanode, replication factor 1) runs in Docker Compose, and the batch layer starts only after the namenode leaves safe mode. The batch layer then lists the date partitions through the Hadoop file system API instead of the local file system. The master dataset path stays configurable, so the local volume remains a fallback. The cluster needs about 1--1.5~GB of extra memory.
 \end{enumerate}
 
 %======================================================================

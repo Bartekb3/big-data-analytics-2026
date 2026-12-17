@@ -63,9 +63,9 @@ Mi\l{}osz Choda\'n\par}
 \section{Scope}\label{sec:scope}
 We test the analytical module: the training and evaluation of both regression models, the live scoring of the trend score and the +3\,h projection in the speed layer, clone matching, the dashboard logic and the demo backfill. The tests of the data acquisition and pre-processing modules from Milestone~2 run again as regression tests (Section~\ref{sec:regression}).
 
-All tests are automated \ep{pytest} tests. Unit tests use no network and no Docker: API responses come from recorded payloads, Kafka, MongoDB and HTTP are replaced by fakes, the model fit by a least-squares stand-in, and time comes from a fake clock or from event timestamps. Three kinds of tests run separately: tests that need a local Spark session (\ep{spark}) in the project's Spark container, one test that needs a real MongoDB (\ep{mongo}) against the running stack, and five tests that call the live APIs (\ep{live}), which run only by hand. Besides the automated tests, Section~\ref{sec:model-quality} checks the quality of the models and of matching against fixed acceptance criteria.
+All tests are automated \ep{pytest} tests. Unit tests use no network and no Docker: API responses come from recorded payloads, Kafka, MongoDB and HTTP are replaced by fakes, the model fit by a least-squares stand-in, and time comes from a fake clock or from event timestamps. Five kinds of tests run separately: tests that need a local Spark session (\ep{spark}) in the project's Spark container, one test that needs a real MongoDB (\ep{mongo}) against the running stack, one test that needs a real Kafka broker (\ep{kafka}), one test that needs HDFS (\ep{hdfs}) in the Spark container, and six tests that call the live Roblox and Steam APIs (\ep{live}), which run only by hand because they need the network. Besides the automated tests, Section~\ref{sec:model-quality} checks the quality of the models and of matching against fixed acceptance criteria.
 
-The tests ran on 13 December 2026 with \ep{pytest} 9.2.0 and Python 3.11.18: the unit tests on Windows 11 with \ep{uv run pytest -m "not spark and not live and not mongo"}, the Spark tests in the Spark container (Linux) with \ep{docker compose --profile spark run --rm --no-deps speed pytest -m spark}, and the MongoDB test with \ep{docker compose run --rm --no-deps speed pytest -m mongo}. Each group lists how many tests it holds and how many passed; Section~\ref{sec:results} holds the logs.
+The tests ran on 13 December 2026 with \ep{pytest} 9.2.0 and Python 3.11.18: the unit tests on Windows 11 with \ep{uv run pytest -m "not spark and not live and not mongo"}, the Spark tests in the Spark container (Linux) with \ep{docker compose --profile spark run --rm --no-deps speed pytest -m spark}, and the MongoDB test with \ep{docker compose run --rm --no-deps speed pytest -m mongo}. The live API tests and the Kafka test ran on 17 December 2026 on Windows 11, with \ep{uv run pytest -m live tests/ingestion tests/collector} and, against the compose broker, with \ep{uv run pytest -m kafka}; the HDFS test ran the same day with \ep{docker compose --profile spark run --rm -e HDFS\_URL=hdfs://namenode:8020 batch pytest -m hdfs}. Each group lists how many tests it holds and how many passed; Section~\ref{sec:results} holds the logs.
 
 %======================================================================
 \section{Functional tests of the analytical module}\label{sec:functional}
@@ -141,9 +141,11 @@ The data acquisition and pre-processing tests of Milestone~2 run unchanged in sc
 \textbf{Group} & \textbf{Modules} & \textbf{Passed / tests}\\
 \midrule
 Data acquisition & collector, mock API, producers & 163 / 163\\
+ & live APIs, Kafka broker & 6 / 6; 1 / 1\\
 Pre-processing: common & contract check, metric functions, normalisation, retention cutoff & 49 / 49\\
 Pre-processing: speed layer & parsing, history ranges, writes, micro-batch, bucket and growth scoring & 62 / 62; Spark: 1 / 1\\
 Pre-processing: batch layer & Parquet sink, hour ranges, cycle, hourly aggregates, retention & 82 / 82; Spark: 5 / 5\\
+ & master dataset on HDFS & 1 / 1\\
 \bottomrule
 \end{tabular}
 \caption{Regression tests of the data acquisition and pre-processing modules.}
@@ -152,7 +154,7 @@ Pre-processing: batch layer & Parquet sink, hour ranges, cycle, hourly aggregate
 
 %======================================================================
 \section{Results}\label{sec:results}
-All 634 unit tests passed: 278 of the analytical module and 356 regression tests. All 11 Spark tests and the MongoDB test passed. Five further tests call the live APIs and run only by hand.
+All 634 unit tests passed: 278 of the analytical module and 356 regression tests. All 11 Spark tests and the MongoDB test passed. All 6 live API tests (Section~\ref{sec:live}), the Kafka test (Section~\ref{sec:kafka}) and the HDFS test (Section~\ref{sec:hdfs}) passed.
 
 The logs below are the \ep{pytest} output; in the first one each dot is one passed test. The verbose logs with every test name are stored in the repository in \ep{docs/M3/test-results/}.
 
@@ -281,6 +283,71 @@ collecting ... collected 651 items / 650 deselected / 1 selected
 tests/speed/test_trailing_mongo.py::test_aggregation_equals_the_training_trailing_values PASSED [100%]
 
 ====================== 1 passed, 650 deselected in 5.09s =======================
+\end{Verbatim}
+
+\paragraph{Live API tests.}\label{sec:live}
+These tests show that data is acquired from the real source APIs, not only from the mock. The five collector tests call each endpoint once and check the fields the system relies on. The producer test runs the producers in real mode (\ep{INGEST\_MODE=real}) with the real HTTP client: one cycle of the Roblox explore sorts gives the Roblox IDs, then one batch of 50 games and of their votes, the current players of two Steam games and their store details. All 1,684 events it built pass the Kafka contract check, carry the request time as \ep{ts}, and cover every event kind of both topics; no request failed. The printed lines list the distinct games per event kind and the counters per feed. The log is stored in \ep{docs/M3/test-results/pytest-live-2026-12-17.txt}.
+\begin{Verbatim}[fontsize=\scriptsize,frame=single]
+$ uv run pytest -m live tests/ingestion tests/collector -v -s
+============================= test session starts =============================
+platform win32 -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: C:\Users\bartek\Desktop\sem9\big_data\big-data-analytics-2026
+configfile: pyproject.toml
+plugins: anyio-4.16.0
+collecting ... collected 115 items / 109 deselected / 6 selected
+
+tests/ingestion/test_live_ingestion.py::test_real_mode_produces_valid_events_from_every_feed
+  {('roblox', 'sort'): 921, ('roblox', 'game'): 50, ('roblox', 'meta'): 50, ('roblox', 'votes'): 50,
+   ('steam', 'players'): 2, ('steam', 'meta'): 2}
+  {'roblox_games': {'requests': 1, 'sent': 100, 'dropped': 0, 'errors': 0, 'failed': 0},
+   'roblox_sorts': {'requests': 5, 'sent': 1530, 'dropped': 0, 'errors': 0, 'failed': 0},
+   'roblox_votes': {'requests': 1, 'sent': 50, 'dropped': 0, 'errors': 0, 'failed': 0},
+   'steam_appdetails': {'requests': 2, 'sent': 2, 'dropped': 0, 'errors': 0, 'failed': 0},
+   'steam_players': {'requests': 2, 'sent': 2, 'dropped': 0, 'errors': 0, 'failed': 0}}
+PASSED
+tests/collector/test_live_api.py::test_roblox_games_batch_of_50 PASSED
+tests/collector/test_live_api.py::test_roblox_votes_batch_of_50 PASSED
+tests/collector/test_live_api.py::test_roblox_search PASSED
+tests/collector/test_live_api.py::test_steam_chart_and_players PASSED
+tests/collector/test_live_api.py::test_steam_store_popularnew_and_appdetails PASSED
+
+===================== 6 passed, 109 deselected in 18.51s ======================
+\end{Verbatim}
+
+\paragraph{Kafka test.}\label{sec:kafka}
+The unit tests replace Kafka with a fake sink; this test writes to a real broker. It creates two temporary topics with 3 partitions, so the topics of the running system stay untouched, and runs the producers with the real Kafka sink on recorded payloads of Roblox games, Roblox votes and Steam players. It then reads the topics back with a consumer and checks that every sent event arrived, that each passes the Kafka contract check, that its key is the game ID, that all events of one game are on one partition, and that no delivery failed. The topics are deleted afterwards. The log is stored in \ep{docs/M3/test-results/pytest-kafka-2026-12-17.txt}.
+\begin{Verbatim}[fontsize=\scriptsize,frame=single]
+$ $env:KAFKA_BOOTSTRAP="127.0.0.1:9094"; uv run pytest -m kafka -v
+============================= test session starts =============================
+platform win32 -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: C:\Users\bartek\Desktop\sem9\big_data\big-data-analytics-2026
+configfile: pyproject.toml
+testpaths: tests
+plugins: anyio-4.16.0
+collected 655 items / 654 deselected / 1 selected
+
+tests/ingestion/test_kafka_sink.py::test_producer_events_land_in_kafka_keyed_by_game_and_valid
+  PASSED [100%]
+
+====================== 1 passed, 654 deselected in 12.27s ======================
+\end{Verbatim}
+
+\paragraph{HDFS test.}\label{sec:hdfs}
+The Parquet master dataset is stored in HDFS. This test runs in the Spark container against the HDFS of the compose stack (one name node, one data node). The Parquet sink writes recorded events to a temporary HDFS directory; the test checks that the directory holds the sink's commit log and the \ep{platform} partitions, and that ``now'', the earliest event and the hourly documents read back from HDFS equal those computed from the same events in a local directory. It also checks that an empty HDFS directory gives no data. The temporary directory is deleted afterwards. The log is stored in \ep{docs/M3/test-results/pytest-hdfs-2026-12-17.txt}.
+\begin{Verbatim}[fontsize=\scriptsize,frame=single]
+$ docker compose --profile spark run --rm -e HDFS_URL=hdfs://namenode:8020 \
+    batch pytest -m hdfs -v
+============================= test session starts ==============================
+platform linux -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0 -- /opt/venv/bin/python
+rootdir: /app
+configfile: pyproject.toml
+testpaths: tests
+collecting ... collected 656 items / 655 deselected / 1 selected
+
+tests/batch/test_master_hdfs.py::test_master_on_hdfs_matches_a_local_master
+  PASSED [100%]
+
+====================== 1 passed, 655 deselected in 22.40s ======================
 \end{Verbatim}
 
 \end{document}

@@ -75,6 +75,8 @@ Prerequisites, setup and the exact test commands are in `architecture/RUNNING.md
 - Unit tests use no network and no Docker. Use recorded API payloads from `api_test/responses/` as fixtures instead of calling APIs.
 - Tests that need a local `SparkSession` are marked `@pytest.mark.spark` so they can be skipped with `-m "not spark"`.
 - Tests that need a real MongoDB (what a fake store cannot check, e.g. an aggregation pipeline) are marked `@pytest.mark.mongo`. They are integration tests, not unit tests: they read `MONGO_URI`, skip themselves without it, and use a temporary database they drop afterwards. Keep the logic around them in pure functions with ordinary unit tests.
+- Tests that need a real HDFS are marked `@pytest.mark.hdfs` (with `spark`), read `HDFS_URL`, skip themselves without it, and use a temporary HDFS directory they delete afterwards.
+- Tests that need a real Kafka broker are marked `@pytest.mark.kafka`, read `KAFKA_BOOTSTRAP`, skip themselves without it, and use temporary topics they delete afterwards.
 - Integration runs with `docker compose` are done manually; the user decides when something works.
 
 ## Do not

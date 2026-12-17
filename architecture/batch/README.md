@@ -112,7 +112,7 @@ Tracked set rebuild, clone matching ([matching](../matching/README.md)), saturat
 | `src/gametrend/batch/sink.py` | Spark I/O of the sink: `read_kafka`, `to_master_rows`, `start_sink`, `run_sink` -> `SinkReport` |
 | `src/gametrend/batch/hours.py` | `partition_dates`, `data_now`, `hours_to_compute`, `chunks`, epoch-microsecond conversion |
 | `src/gametrend/batch/hourly.py` | `aggregate_game` (one game, its hours), `game_buckets` (one game's 5-minute buckets, which `aggregate_game` computes its hours from; also used by the [ml archive dataset](../ml/README.md#archive-dataset)), `frame_events`, `aggregate_frame` (the `applyInPandas` function), `to_int`, `to_document`, `group_by_hour` |
-| `src/gametrend/batch/aggregate.py` | Spark I/O of the aggregates: `SparkMaster` (`latest_ts`, `earliest_ts`, `compute`), `compute_hours` (window, `dropDuplicates`, `applyInPandas`) |
+| `src/gametrend/batch/aggregate.py` | Spark I/O of the aggregates: `has_data`, `list_partitions` (through Hadoop's FileSystem API, so `MASTER_DIR` is an `hdfs://` URL or a local path), `SparkMaster` (`latest_ts`, `earliest_ts`, `compute`), `compute_hours` (window, `dropDuplicates`, `applyInPandas`) |
 | `src/gametrend/batch/retention.py` | `hours_to_sweep`, `split_ids` |
 | `src/gametrend/batch/mongo.py` | `BatchStore` (`last_hour`, `write_hour` in a transaction, `sweep`), `replace_ops`, `SweepReport` |
 | `src/gametrend/batch/loop.py` | `hourly_step`, `run_cycle` (step isolation, `FailureStreak`, further steps through `extra`), `run_forever`, `HourlyReport` |
@@ -127,7 +127,8 @@ Commands: [RUNNING.md](../RUNNING.md#running-tests). `tests/batch/`, no network,
 - retention and MongoDB: hours up to the cutoff, the cutoff hour not swept, demo retention, games without an hourly document kept, one transaction per hour, empty hours skipped, `Int64` and whole-document upserts;
 - cycle: first run from the archive start with the cutoff from data "now", recompute after the latest aggregate, a failing hour writing nothing and skipping the sweep, no data, sink and aggregates isolated, an ERROR with the streak on every failing cycle, a dead SparkSession ending the process, an extra step (retraining) isolated from the others with its own streak;
 - config: required variables, defaults, overrides, invalid values, the 25 h minimum, `ML_RETRAIN` (default on, `off` in any case, other values refused);
-- `spark` marker: the sink on a local stream (partitions, `_spark_metadata`, types, nulls, invalid count, checkpoint) and sink -> master -> hourly documents ("now", earliest event, replayed copies with other offsets, empty master).
+- `spark` marker: the sink on a local stream (partitions, `_spark_metadata`, types, nulls, invalid count, checkpoint) and sink -> master -> hourly documents ("now", earliest event, replayed copies with other offsets, empty master), on local paths;
+- `hdfs` marker (with `spark`): the sink writes the master dataset to a temporary HDFS directory, and "now", the earliest event and the hourly documents read from it equal those of a local master.
 
 ## Open questions
 

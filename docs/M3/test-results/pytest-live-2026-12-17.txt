@@ -1,0 +1,17 @@
+$ uv run pytest -m live tests/ingestion tests/collector -v -s
+============================= test session starts =============================
+platform win32 -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: C:\Users\bartek\Desktop\sem9\big_data\big-data-analytics-2026
+configfile: pyproject.toml
+plugins: anyio-4.16.0
+collecting ... collected 115 items / 109 deselected / 6 selected
+
+tests/ingestion/test_live_ingestion.py::test_real_mode_produces_valid_events_from_every_feed {('roblox', 'sort'): 921, ('roblox', 'game'): 50, ('roblox', 'meta'): 50, ('roblox', 'votes'): 50, ('steam', 'players'): 2, ('steam', 'meta'): 2} {'roblox_games': {'requests': 1, 'sent': 100, 'dropped': 0, 'errors': 0, 'failed': 0}, 'roblox_sorts': {'requests': 5, 'sent': 1530, 'dropped': 0, 'errors': 0, 'failed': 0}, 'roblox_votes': {'requests': 1, 'sent': 50, 'dropped': 0, 'errors': 0, 'failed': 0}, 'steam_appdetails': {'requests': 2, 'sent': 2, 'dropped': 0, 'errors': 0, 'failed': 0}, 'steam_players': {'requests': 2, 'sent': 2, 'dropped': 0, 'errors': 0, 'failed': 0}}
+PASSED
+tests/collector/test_live_api.py::test_roblox_games_batch_of_50 PASSED
+tests/collector/test_live_api.py::test_roblox_votes_batch_of_50 PASSED
+tests/collector/test_live_api.py::test_roblox_search PASSED
+tests/collector/test_live_api.py::test_steam_chart_and_players PASSED
+tests/collector/test_live_api.py::test_steam_store_popularnew_and_appdetails PASSED
+
+===================== 6 passed, 109 deselected in 18.51s ======================

@@ -1,0 +1,12 @@
+$ $env:KAFKA_BOOTSTRAP="127.0.0.1:9094"; uv run pytest -m kafka -v
+============================= test session starts =============================
+platform win32 -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: C:\Users\bartek\Desktop\sem9\big_data\big-data-analytics-2026
+configfile: pyproject.toml
+testpaths: tests
+plugins: anyio-4.16.0
+collected 655 items / 654 deselected / 1 selected
+
+tests/ingestion/test_kafka_sink.py::test_producer_events_land_in_kafka_keyed_by_game_and_valid PASSED [100%]
+
+====================== 1 passed, 654 deselected in 12.27s ======================

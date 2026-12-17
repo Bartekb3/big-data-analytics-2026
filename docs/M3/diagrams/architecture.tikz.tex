@@ -30,7 +30,7 @@
 % ---------------- batch layer
 \node[box=kfcteal] (sink) at (16.4,0) {\textbf{Parquet sink}\\Spark, \texttt{availableNow},\\every cycle};
 \node[box=kfcteal, plan] (track) at (21.4,0) {\textbf{Tracked set}\\daily rebuild};
-\node[db=kfcteal] (master) at (16.4,-3.4) {\textbf{Master dataset}\\Parquet + Snappy,\\append-only};
+\node[db=kfcteal] (master) at (16.4,-3.4) {\textbf{Master dataset}\\Parquet + Snappy\\on HDFS, append-only};
 \node[box=kfcteal] (agg) at (21.4,-3.4) {\textbf{Hourly aggregates,}\\\textbf{retention sweep}\\Spark batch, every cycle};
 \node[box=kfcteal] (match) at (16.4,-6.9) {\textbf{Clone matching}\\Roblox search,\\title + TF--IDF scoring};
 \node[box=kfcteal] (retrain) at (21.4,-6.9) {\textbf{Daily retraining}\\Spark MLlib,\\step of the batch cycle};
@@ -56,7 +56,7 @@
 \draw[arr] (raw) -- (boot);
 \draw[arr] (raw.south west) -- (fill.north east);
 \draw[arr] (mock.east) -- node[lab, pos=0.45, below right]{HTTP, same paths\\as the real APIs} (prod.south west);
-\draw[altarr] (api.east) -- node[lab, pos=0.45, above right]{live mode\\(implemented, not used)} (prod.north west);
+\draw[altarr] (api.east) -- node[lab, pos=0.45, above right]{live mode\\(tested, not used in the demo)} (prod.north west);
 \draw[arr] (prod) -- node[lab, above]{JSON events} (kafka);
 \draw[arr] (kafka.north) |- node[lab, pos=0.75, above]{micro-batches} (speed.west);
 \draw[arr] (kafka.east) -- (sink.west);

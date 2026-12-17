@@ -30,7 +30,7 @@ Single source of truth for the design of GameTrend Radar. Start here, then open 
                                                    [dashboard] Streamlit
 
  [common] shared metric logic used by speed, batch and dashboard
- [infra]  docker compose, Kafka, MongoDB replica set, Spark image, volumes
+ [infra]  docker compose, Kafka, MongoDB replica set, HDFS, Spark image, volumes
  [demo]   accelerated data for the live presentation
 
  [collector] supporting tool outside the Lambda flow: archives raw API responses
@@ -56,14 +56,14 @@ Single source of truth for the design of GameTrend Radar. Start here, then open 
 | [contracts/parquet-master.md](contracts/parquet-master.md) | Parquet master dataset (location, format, content, layout, partitioning, duplicates, retention), its producers and consumers | agreed |
 | [contracts/mongodb-collections.md](contracts/mongodb-collections.md) | MongoDB collections, keys, field semantics, metric definitions, model features, writers, readers, retention | agreed |
 | **Areas** (each also owns its per-module status, design rules, code map and test coverage) | | |
-| [ingestion/README.md](ingestion/README.md) | Roblox and Steam producers | in-progress |
+| [ingestion/README.md](ingestion/README.md) | Roblox and Steam producers | implemented |
 | [speed/README.md](speed/README.md) | streaming metrics into MongoDB | in-progress |
 | [batch/README.md](batch/README.md) | Parquet sink, hourly aggregates, retention, tracked set | in-progress |
 | [matching/README.md](matching/README.md) | Steam -> Roblox clone matching, labelling export and evaluation | in-progress |
 | [ml/README.md](ml/README.md) | expected-players and +3 h projection models, archive dataset | implemented |
 | [dashboard/README.md](dashboard/README.md) | Streamlit dashboard | in-progress |
 | [common/README.md](common/README.md) | shared metric logic, history reads and data time | in-progress |
-| [infra/README.md](infra/README.md) | docker compose, Kafka, MongoDB, Spark image and deployment, volumes, memory limits | in-progress |
+| [infra/README.md](infra/README.md) | docker compose, Kafka, MongoDB, HDFS, Spark image and deployment, volumes, memory limits | in-progress |
 | [demo/README.md](demo/README.md) | fast backfill of MongoDB up to T0 from the archive, accelerated replay from T0 | in-progress |
 | [demo/DEMO.md](demo/DEMO.md) | demo step by step: commands from an empty Docker to a running accelerated demo | in-progress |
 | [collector/README.md](collector/README.md) | raw API archive for replay (supporting tool, not part of the Lambda flow) | in-progress |

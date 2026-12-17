@@ -1,22 +1,24 @@
 import io
 import json
+from datetime import timedelta
 
+from gametrend.collector import idlist
 from gametrend.ingestion import config
 from gametrend.ingestion.http import Result
 from gametrend.ingestion.runner import Producers
 from gametrend.ingestion.sink import PrintSink
 
-from .conftest import FakeClient, FakeClock, FakeSink, load, mocked, ok
+from .conftest import T0, FakeClient, FakeClock, FakeSink, load, mocked, ok
 
 OBS1 = "2026-11-06T12:00:01.000Z"
 OBS2 = "2026-11-06T12:01:40.000Z"
 
 
-def make(mode="mock", deliver=True):
+def make(mode="mock", deliver=True, **settings):
     clock = FakeClock()
     client = FakeClient(clock)
     sink = FakeSink(deliver)
-    p = Producers(config.Settings(mode=mode, countries=("us",)), client, sink, clock)
+    p = Producers(config.Settings(mode=mode, countries=("us",), **settings), client, sink, clock)
     return p, client, sink
 
 
@@ -108,6 +110,27 @@ def test_refresh_ids_fills_rounds_and_details_queue():
     assert p.rounds["roblox_votes"].next_batch() == [1, 2, 3]
     assert p.rounds["steam_players"].next_batch() == [440]
     assert p.details_pending == {440, 730}
+
+
+def test_real_mode_takes_ids_from_the_collector_id_list(tmp_path):
+    state = idlist.empty_state()
+    idlist.merge(state, "roblox", [1, 2], T0)
+    idlist.merge(state, "roblox", [3], T0 + timedelta(minutes=1))
+    idlist.merge(state, "steam", [440, 730], T0)
+    path = tmp_path / "ids.json"
+    idlist.save(path, state)
+    p, client, _ = make(mode="real", ids_file=str(path))
+    assert p.refresh_ids()
+    assert client.calls == []  # no /_mock/ids on the real APIs
+    assert p.rounds["roblox_games"].next_batch() == [3, 1, 2]  # most recently seen first
+    assert p.details_pending == {440, 730}
+
+
+def test_real_mode_without_an_id_list_polls_nothing(tmp_path):
+    p, client, _ = make(mode="real", ids_file=str(tmp_path / "missing.json"))
+    assert not p.refresh_ids()
+    assert client.calls == []
+    assert p.rounds["roblox_games"].next_batch() == []
 
 
 def test_details_once_per_game_and_retried_after_404():

@@ -64,5 +64,7 @@ addopts = "-m 'not live'"
 markers = [
     "spark: tests that start a local SparkSession (skip with -m 'not spark')",
     "mongo: tests that need a real MongoDB (MONGO_URI; skipped without it, run with -m mongo)",
+    "hdfs: tests that need a real HDFS (HDFS_URL; skipped without it, run with -m hdfs in the batch container)",
+    "kafka: tests that need a real Kafka broker (KAFKA_BOOTSTRAP; skipped without it, run with -m kafka)",
     "live: tests that call the real APIs; never run by default (run with -m live)",
 ]

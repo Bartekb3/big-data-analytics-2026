@@ -39,7 +39,7 @@ cp .env.example .env          # local configuration (never commit .env)
 
 ## Infrastructure
 
-`docker-compose.yml` is owned by [infra](infra/README.md). A plain `up` starts Kafka and MongoDB; the Spark services need the `spark` profile (see [Spark](#spark)).
+`docker-compose.yml` is owned by [infra](infra/README.md). A plain `up` starts Kafka, MongoDB and HDFS; the Spark services need the `spark` profile (see [Spark](#spark)).
 
 Start (bash / zsh):
 
@@ -61,7 +61,7 @@ Stop:
 ```
 docker compose --profile spark down                 # stop everything, keep the data
 docker volume rm gametrend_kafka-data               # after down: reset only Kafka (likewise gametrend_mongo-data, ...)
-docker compose --profile spark down -v              # stop and DELETE ALL data: Kafka, MongoDB, checkpoints and the Parquet master dataset
+docker compose --profile spark down -v              # stop and DELETE ALL data: Kafka, MongoDB, checkpoints and HDFS (the Parquet master dataset)
 ```
 
 | service | address | purpose |
@@ -70,6 +70,8 @@ docker compose --profile spark down -v              # stop and DELETE ALL data: 
 | `kafka-init` | none | creates the topics, then exits; `Exited (0)` is its normal state |
 | `mongodb` | `mongodb://127.0.0.1:27017/?directConnection=true` from this computer (`MONGO_URI` in `.env.example`), `mongodb://mongodb:27017/?replicaSet=rs0` from other containers | MongoDB, replica set `rs0`, database `gametrend` |
 | `mongo-init` | none | initiates `rs0`, creates the indexes and loads the bootstrap model, then exits; `Exited (0)` is its normal state |
+| `namenode` | `hdfs://namenode:8020` from other containers, web UI `http://127.0.0.1:9870` | HDFS name node |
+| `datanode` | none | HDFS data node; healthy when HDFS accepts writes |
 | `speed` | Spark UI `http://127.0.0.1:4040` | speed job (profile `spark`) |
 | `batch` | Spark UI `http://127.0.0.1:4041` | batch jobs (profile `spark`) |
 
@@ -107,19 +109,34 @@ Check that the Kafka connector is in the image and needs no network. The expecte
 docker run --rm --network none gametrend-spark:dev python -c "from pyspark.sql import SparkSession; SparkSession.builder.getOrCreate().read.format('kafka').load()"
 ```
 
-Copy the Parquet master dataset to `export/` (ignored by git), e.g. for the report. Works in bash and PowerShell:
+Check HDFS: the first command lists one live data node, the second the master dataset and its size.
 
 ```
-docker run --rm -v gametrend_master-data:/data/master:ro -v "${PWD}/export:/out" alpine cp -r /data/master /out
+docker compose exec namenode hdfs dfsadmin -report
+docker compose exec namenode hdfs dfs -du -s -h /gametrend/master
 ```
+
+Copy the Parquet master dataset to `export/master` (ignored by git), e.g. for the report or the EDA notebook. Works in bash and PowerShell:
+
+```
+docker run --rm --network gametrend_default -v "${PWD}/export:/out" apache/hadoop:3.4.1 hdfs dfs -fs hdfs://namenode:8020 -get /gametrend/master /out/
+```
+
+Copy the raw collector archive into HDFS (`/gametrend/raw`, about 3.4 GB, a few minutes; `-f` overwrites an earlier copy):
+
+```
+docker run --rm --network gametrend_default -v "${PWD}/gametrend-data/raw:/raw:ro" apache/hadoop:3.4.1 hdfs dfs -fs hdfs://namenode:8020 -D dfs.replication=1 -put -f /raw /gametrend/
+```
+
+Reset only the master dataset (with the sink checkpoint, see [infra § Volumes](infra/README.md#volumes)): `docker compose --profile spark rm -sf batch`, `docker compose exec namenode hdfs dfs -rm -r -skipTrash /gametrend/master`, then `docker volume rm gametrend_archive-checkpoint`.
 
 ## Running each area
 
 | area | command | needs |
 |---|---|---|
-| ingestion | `uv run --env-file .env python -m gametrend.ingestion run` (options `--mode mock\|real`, `--mock-url`, `--kafka`, `--speed`, `--dry-run`; defaults from `.env`) | Kafka; mock mode: a running mock; real mode: MongoDB (`tracked_games`) |
+| ingestion | `uv run --env-file .env python -m gametrend.ingestion run` (options `--mode mock\|real`, `--mock-url`, `--kafka`, `--speed`, `--dry-run`; defaults from `.env`) | Kafka; mock mode: a running mock; real mode: the collector's ID list file (`INGEST_IDS_FILE`, see `.env.example`; for the archive in this repo `gametrend-data/state/ids.json`) |
 | speed | `docker compose --profile spark up -d speed`, log: `docker compose logs -f speed` | Kafka, MongoDB, Spark image; events in Kafka (ingestion) |
-| batch | `docker compose --profile spark up -d batch`, log: `docker compose logs -f batch` | Kafka, MongoDB, Spark image, `/data/master` volume; events in Kafka (ingestion) |
+| batch | `docker compose --profile spark up -d batch`, log: `docker compose logs -f batch` | Kafka, MongoDB, HDFS, Spark image; events in Kafka (ingestion) |
 | matching | `uv run python -m gametrend.matching run` (options `--threshold-tracked`, `--threshold-untracked`); labelling files: `... export` (options `--out`, default `export/matching`; `--force`; `--dataset gametrend-data/derived` to read the archive dataset instead of MongoDB); precision: `... evaluate docs/M3/matching/sample.csv`; `run` and `export` without `--dataset` need `MONGO_URI`; both take `--api-url` | `run`: MongoDB with `games` and `game_metrics` (ingestion and speed on the mock); `export --dataset`: the [ml archive dataset](#running-each-area); both: the mock API with its replay time in the search window |
 | ml archive dataset | `uv run --extra eda python -m gametrend.ml.build_dataset` (options `--raw`, default `gametrend-data/raw`; `--out`, default `gametrend-data/derived`; `--window-hours`, default 6) | a collector archive |
 | EDA notebook (short) | `uv run --extra eda jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=600 notebooks/eda_simple.ipynb` | the ml archive dataset |
@@ -180,6 +197,26 @@ docker compose run --rm --no-deps speed pytest -m spark
 ```
 
 The `batch` service has the same image and mounts, so `docker compose run --rm --no-deps batch pytest -m spark tests/batch` runs only the batch tests (likewise `tests/ml` for the ml training tests).
+
+`kafka`-marked tests need a real Kafka broker and skip themselves without `KAFKA_BOOTSTRAP`; they create and delete their own topics:
+
+```
+docker compose up -d; docker compose wait kafka-init
+$env:KAFKA_BOOTSTRAP="127.0.0.1:9094"; uv run pytest -m kafka    # PowerShell, from this computer
+```
+
+`hdfs`-marked tests need HDFS and the Spark image, and skip themselves without `HDFS_URL`; they write under a temporary HDFS directory and delete it:
+
+```
+docker compose up -d; docker compose wait kafka-init mongo-init
+docker compose --profile spark run --rm -e HDFS_URL=hdfs://namenode:8020 batch pytest -m hdfs
+```
+
+`live`-marked tests call the real Roblox and Steam APIs (network needed) and never run by default; run them by hand, about 20 s:
+
+```
+uv run pytest -m live tests/ingestion tests/collector
+```
 
 
 ## Troubleshooting

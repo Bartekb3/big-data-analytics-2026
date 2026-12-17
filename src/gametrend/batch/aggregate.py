@@ -2,10 +2,10 @@
 
 Thin I/O; the per-game logic is hourly.py, the hour range is hours.py. Reads MASTER_DIR through the file
 sink's `_spark_metadata` log (spark.read.parquet on the sink path), so only committed files are seen.
+Directories are listed with Hadoop's FileSystem API, so MASTER_DIR may be an hdfs:// URL or a local path.
 Timestamps cross the pandas boundary as epoch microseconds, so no session or local time zone is involved.
 """
 
-import os
 from datetime import datetime
 
 from .archive import EVENT_COLUMNS
@@ -13,16 +13,25 @@ from .hourly import INPUT_COLUMNS, INPUT_KINDS, OUTPUT_SCHEMA, aggregate_frame, 
 from .hours import HOUR, from_micros, partition_dates, to_micros
 
 
-def has_data(master_dir: str) -> bool:
-    return os.path.isdir(os.path.join(master_dir, "_spark_metadata"))
+def _fs_path(spark, path: str):
+    """(Hadoop FileSystem, Path) of a local path or URL (hdfs://...), through the session's JVM."""
+    jvm = spark.sparkContext._jvm
+    hpath = jvm.org.apache.hadoop.fs.Path(path)
+    return hpath.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration()), hpath
 
 
-def list_partitions(master_dir: str) -> dict[str, list]:
-    tree = {}
-    for name in os.listdir(master_dir):
-        path = os.path.join(master_dir, name)
-        if os.path.isdir(path):
-            tree[name] = [d for d in os.listdir(path) if os.path.isdir(os.path.join(path, d))]
+def _subdirs(fs, hpath) -> list:
+    return [st.getPath() for st in fs.listStatus(hpath) if st.isDirectory()]
+
+
+def has_data(spark, master_dir: str) -> bool:
+    fs, hpath = _fs_path(spark, master_dir.rstrip("/") + "/_spark_metadata")
+    return fs.exists(hpath) and fs.getFileStatus(hpath).isDirectory()
+
+
+def list_partitions(spark, master_dir: str) -> dict[str, list]:
+    fs, hpath = _fs_path(spark, master_dir)
+    tree = {p.getName(): [d.getName() for d in _subdirs(fs, p)] for p in _subdirs(fs, hpath)}
     return partition_dates(tree)
 
 
@@ -61,9 +70,9 @@ class SparkMaster:
         self.master_dir = master_dir
 
     def _read(self):
-        if not has_data(self.master_dir):
+        if not has_data(self.spark, self.master_dir):
             return None, {}
-        return read_master(self.spark, self.master_dir), list_partitions(self.master_dir)
+        return read_master(self.spark, self.master_dir), list_partitions(self.spark, self.master_dir)
 
     def latest_ts(self) -> dict[str, datetime | None]:
         master, partitions = self._read()

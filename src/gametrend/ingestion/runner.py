@@ -1,7 +1,8 @@
 """The producers service: one loop per source, all sharing the HTTP client, the sink and the counters.
 
 Loops (architecture/ingestion/README.md and the polling plan in architecture/mockapi/README.md):
-- IDs: every 60 s, the IDs to poll (`/_mock/ids` until `tracked_games` exists);
+- IDs: every 60 s, the IDs to poll (until `tracked_games` exists: `/_mock/ids` in mock mode, the collector's
+  ID list file in real mode);
 - stream sources (Roblox games, Roblox votes, Steam players): round-robin batches, one request every
   max(pace, min(cycle / N, 14 s)); each request starts on schedule, without waiting for the previous answer;
 - sorts: every 15 min per country, all pages;
@@ -12,6 +13,7 @@ import logging
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from . import config, events
 from .clock import Clock
@@ -22,6 +24,7 @@ from .stats import Stats, format_counts
 from .schedule import Round, spacing
 from ..common.kafka_contract import TOPIC, is_valid
 from .validate import after_mock_time
+from ..collector import idlist
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +35,11 @@ SORTS_PAGE_ATTEMPTS = 5
 
 def utc_iso(ts) -> str:
     return ts.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def ids_from_idlist(state: dict) -> tuple[list[int], list[int]]:
+    """Roblox and Steam IDs of a collector ID list state, most recently seen first."""
+    return tuple(idlist.select(state, platform, len(state.get(platform, {}))) for platform in idlist.PLATFORMS)
 
 
 class Producers:
@@ -122,15 +130,23 @@ class Producers:
     # ------------------------------------------------------------------ one request each
 
     def refresh_ids(self) -> bool:
-        """IDs to poll from the mock; updates the rounds and the Steam games waiting for details."""
-        res = self.client.get_url(self.settings.mock_url.rstrip("/") + config.MOCK_IDS_PATH)
-        if self._ended(res):
-            return False
-        if res.outcome != "ok":
-            log.warning("ID refresh failed: %s", res.error or f"HTTP {res.status}")
-            return False
-        roblox = [i for i in res.body.get("roblox", []) if isinstance(i, int)]
-        steam = [i for i in res.body.get("steam", []) if isinstance(i, int)]
+        """IDs to poll (mock: `/_mock/ids`, real: the collector's ID list file); updates the rounds and the
+        Steam games waiting for details."""
+        if self.settings.mode == "mock":
+            res = self.client.get_url(self.settings.mock_url.rstrip("/") + config.MOCK_IDS_PATH)
+            if self._ended(res):
+                return False
+            if res.outcome != "ok":
+                log.warning("ID refresh failed: %s", res.error or f"HTTP {res.status}")
+                return False
+            roblox = [i for i in res.body.get("roblox", []) if isinstance(i, int)]
+            steam = [i for i in res.body.get("steam", []) if isinstance(i, int)]
+        else:
+            path = Path(self.settings.ids_file).expanduser()
+            if not path.exists():
+                log.warning("ID refresh failed: no ID list at %s", path)
+                return False
+            roblox, steam = ids_from_idlist(idlist.load(path))
         self.rounds["roblox_games"].refresh(roblox)
         self.rounds["roblox_votes"].refresh(roblox)
         self.rounds["steam_players"].refresh(steam)
@@ -290,9 +306,8 @@ class Producers:
 
     def run(self) -> None:
         """Run until stopped (Ctrl+C, SIGTERM, or the end of the mock's archive)."""
-        if self.settings.mode != "mock":
-            raise NotImplementedError("real mode needs the tracked_games set as its ID source, not built yet")
-        log.info("mode %s, APIs at %s, speed x%g", self.settings.mode, self.settings.mock_url, self.settings.speed)
+        apis = self.settings.mock_url if self.settings.mode == "mock" else "the real hosts"
+        log.info("mode %s, APIs at %s, speed x%g", self.settings.mode, apis, self.settings.speed)
         threads = []
         with ThreadPoolExecutor(self.settings.workers, thread_name_prefix="req") as pool:
             def start(name, target, *args):
