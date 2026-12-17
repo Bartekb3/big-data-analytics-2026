@@ -6,9 +6,9 @@ Two variants: **A** from zero (reset, backfill, start), **B** the backfill is al
 
 ## A. From zero
 
-1. `docker compose --profile spark down -v` - removes all containers and DELETES all data (Kafka, MongoDB, checkpoints, Parquet).
+1. `docker compose --profile spark down -v` - removes all containers and DELETES all data (Kafka, MongoDB, checkpoints, HDFS with the Parquet master dataset).
 2. `docker compose --profile spark build` - builds the Spark image; only the first time or after a change of `uv.lock` / `infra/spark/`.
-3. `docker compose up -d` - starts Kafka and MongoDB (not speed and batch).
+3. `docker compose up -d` - starts Kafka, MongoDB and HDFS (not speed and batch).
 4. `docker compose wait kafka-init mongo-init` - waits for the topics, the replica set, the indexes and the bootstrap model; both must print `0`.
 5. `$env:MONGO_URI="mongodb://127.0.0.1:27017/?directConnection=true"` - MongoDB address for the commands run on this computer (this terminal only).
 6. `uv run python -m gametrend.demo backfill` - fills MongoDB from the archive up to T0 (default: archive start + 3 days); its last line gives `REPLAY_A0`.
@@ -16,7 +16,7 @@ Two variants: **A** from zero (reset, backfill, start), **B** the backfill is al
 
 ## B. Backfill already done
 
-1. `docker compose up -d` - starts Kafka and MongoDB again with the kept data (only if they are stopped).
+1. `docker compose up -d` - starts Kafka, MongoDB and HDFS again with the kept data (only if they are stopped).
 2. `docker compose wait kafka-init mongo-init` - both must print `0`.
 3. Continue with [Start the demo](#start-the-demo). `REPLAY_A0` is the value from the last line of the backfill (with the default `--days 3`: `2026-11-08T19:15:00Z`).
 

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Starts the whole GameTrend Radar demo: Kafka and MongoDB, the mock API, ingestion, speed and batch, the dashboard.
+    Starts the whole GameTrend Radar demo: Kafka, MongoDB and HDFS, the mock API, ingestion, speed and batch, the dashboard.
 
 .DESCRIPTION
     Steps and settings: architecture/demo/DEMO.md. Settings come from .env (replay speed, REPLAY_A0, thresholds).
@@ -10,7 +10,7 @@
     docker compose --profile spark down -v     (deletes all data)
 
 .PARAMETER Backfill
-    Start from zero: delete all Docker data (Kafka, MongoDB, checkpoints, Parquet), rebuild the Spark image if needed,
+    Start from zero: delete all Docker data (Kafka, MongoDB, checkpoints, HDFS with the Parquet master dataset), rebuild the Spark image if needed,
     fill MongoDB from the archive up to T0 (with the Roblox-Steam matches). Takes several minutes.
     Without it (default) the data already in Docker is used.
 
@@ -73,7 +73,7 @@ if ($Backfill) {
     Invoke-Checked "docker compose build" { docker compose --profile spark build }
 }
 
-Step "Starting Kafka and MongoDB"
+Step "Starting Kafka, MongoDB and HDFS"
 Invoke-Checked "docker compose up" { docker compose up -d }
 Invoke-Checked "kafka-init / mongo-init" { docker compose wait kafka-init mongo-init }
 

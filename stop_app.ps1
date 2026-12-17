@@ -4,11 +4,11 @@
 
 .DESCRIPTION
     Closes the mock API, ingestion and dashboard windows (with their uv/python child processes),
-    then stops the Docker containers (Kafka, MongoDB, speed, batch).
+    then stops the Docker containers (Kafka, MongoDB, HDFS, speed, batch).
     By default the data in Docker is kept, so the next .\run_app.ps1 continues from it.
 
 .PARAMETER DeleteData
-    Also delete all Docker data (Kafka, MongoDB, checkpoints, Parquet): docker compose down -v.
+    Also delete all Docker data (Kafka, MongoDB, checkpoints, HDFS with the Parquet master dataset): docker compose down -v.
     The next start then needs .\run_app.ps1 -Backfill.
 
 .EXAMPLE
