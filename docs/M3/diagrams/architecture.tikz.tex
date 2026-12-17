@@ -1,0 +1,85 @@
+% Solution architecture (lambda), state of Milestone 3. Implemented: solid border, tinted fill. Planned: dashed border, white fill, PLANNED tag.
+% Dotted: implemented flows the demo does not use (live mode, copy of the raw archive into HDFS).
+\begin{tikzpicture}[
+  font=\sffamily\small,
+  box/.style={rectangle, rounded corners=3pt, draw=#1, fill=#1!12, thick, align=center, minimum height=1.25cm, text width=3.3cm},
+  box/.default=kfcgray,
+  db/.style={cylinder, shape border rotate=90, aspect=0.18, draw=#1, fill=#1!12, thick, align=center, minimum height=1.45cm, text width=3.0cm},
+  db/.default=kfcgray,
+  plan/.style={dashed, fill=white, text=kfcgray, line width=1.2pt},
+  tag/.style={font=\sffamily\scriptsize\bfseries, text=white, fill=kfcgray, rounded corners=2pt, inner sep=2pt, anchor=south east},
+  arr/.style={-{Stealth[length=2.6mm]}, thick, draw=kfcgray},
+  biarr/.style={{Stealth[length=2.6mm]}-{Stealth[length=2.6mm]}, thick, draw=kfcgray},
+  parr/.style={arr, dashed},
+  altarr/.style={arr, dotted},
+  lab/.style={font=\sffamily\scriptsize, fill=white, inner sep=1.5pt, align=center},
+  layer/.style={rectangle, rounded corners=6pt, draw=#1, fill=#1!4, thick, inner sep=10pt},
+  ltitle/.style={font=\sffamily\bfseries, text=#1, anchor=south west}
+]
+% ---------------- sources and supporting tools
+\node[box=kfcpurple] (api) at (0,4.6) {\textbf{Roblox and Steam}\\public web APIs};
+\node[box=kfcpurple] (coll) at (0,1.6) {\textbf{Collector}\\raw responses,\\original timestamps};
+\node[db=kfcpurple] (raw) at (0,-1.6) {\textbf{Raw archive}\\JSONL.gz,\\5--11 Nov 2026};
+\node[box=kfcpurple] (mock) at (0,-4.8) {\textbf{Mock API}\\archive on a\\replay clock};
+\node[box=kfcpurple] (boot) at (-5.2,-1.6) {\textbf{Bootstrap training}\\archive dataset,\\Spark MLlib (once)};
+\node[box=kfcpurple] (fill) at (-5.2,-4.8) {\textbf{Demo backfill}\\MongoDB up to T0,\\speed and batch code};
+% ---------------- ingestion
+\node[box=kfcblue] (prod) at (5.6,0) {\textbf{Producers}\\(ingestion, Python)\\validation, rate limiter};
+\node[db=kfcblue] (kafka) at (10.6,0) {\textbf{Apache Kafka 3.7}\\\texttt{roblox.snapshots}\\\texttt{steam.players}};
+% ---------------- speed layer
+\node[box=kfcteal, text width=4.2cm] (speed) at (16.9,4.6) {\textbf{Speed job}\\Spark Structured Streaming:\\growth, visit deltas,\\trend score, +3\,h projection};
+% ---------------- batch layer
+\node[box=kfcteal] (sink) at (16.4,0) {\textbf{Parquet sink}\\Spark, \texttt{availableNow},\\every cycle};
+\node[box=kfcteal, plan] (track) at (21.4,0) {\textbf{Tracked set}\\daily rebuild};
+\node[db=kfcteal, text width=3.3cm, minimum height=1.9cm] (master) at (16.4,-3.4) {\textbf{HDFS 3.4}\\master dataset\\(Parquet + Snappy,\\append-only);\\raw archive copy};
+\node[box=kfcteal] (agg) at (21.4,-3.4) {\textbf{Hourly aggregates,}\\\textbf{retention sweep}\\Spark batch, every cycle};
+\node[box=kfcteal] (match) at (16.4,-6.9) {\textbf{Clone matching}\\Roblox search,\\title + TF--IDF scoring};
+\node[box=kfcteal] (retrain) at (21.4,-6.9) {\textbf{Daily retraining}\\Spark MLlib,\\step of the batch cycle};
+% ---------------- serving layer
+\node[db=kfcblue] (mongo) at (27,-1.6) {\textbf{MongoDB 7}\\replica set \texttt{rs0}};
+\node[box=kfcblue] (dash) at (31.8,-1.6) {\textbf{Dashboard}\\Streamlit, 4 views};
+
+\node[tag] at (track.north east) {PLANNED};
+
+% ---------------- layers
+\begin{scope}[on background layer]
+  \node[layer=kfcgray, fit=(api)(coll)(raw)(mock)(boot)(fill), label={[ltitle=kfcgray]north west:Supporting tools (outside lambda)}] {};
+  \node[layer=kfcblue, fit=(prod)(kafka), inner ysep=28pt, label={[ltitle=kfcblue]north west:Ingestion}] {};
+  \node[layer=kfcteal, fit=(speed), label={[ltitle=kfcteal]north west:SPEED LAYER}] {};
+  \node[layer=kfcteal, fit=(sink)(track)(master)(agg)(match)(retrain), label={[ltitle=kfcteal]north west:BATCH LAYER}] {};
+  \node[layer=kfcblue, fit=(mongo)(dash), inner xsep=14pt, label={[ltitle=kfcblue]north west:SERVING LAYER}] {};
+\end{scope}
+
+% ---------------- flows
+\draw[arr] (api) -- node[lab, right]{HTTP polling} (coll);
+\draw[arr] (coll) -- (raw);
+\draw[arr] (raw) -- (mock);
+\draw[arr] (raw) -- (boot);
+\draw[arr] (raw.south west) -- (fill.north east);
+\draw[arr] (mock.east) -- node[lab, pos=0.45, below right]{HTTP, same paths\\as the real APIs} (prod.south west);
+\draw[altarr] (api.east) -- node[lab, pos=0.45, above right]{live mode, IDs from the\\collector's ID list\\(tested, not used in the demo)} (prod.north west);
+\draw[altarr] (raw.south east) -- ++(0.5,-0.5) |- node[lab, pos=0.75, below]{archive copy (one command)} ([yshift=-0.55cm]master.west);
+\draw[arr] (prod) -- node[lab, above]{JSON events} (kafka);
+\draw[arr] (kafka.north) |- node[lab, pos=0.75, above]{micro-batches} (speed.west);
+\draw[arr] (kafka.east) -- (sink.west);
+\draw[arr] (sink) -- (master);
+\draw[arr] (master) -- (agg);
+\draw[parr] (master) -- node[lab, pos=0.55, left]{sort events} (track);
+\draw[biarr] (speed.east) -| node[lab, pos=0.25, above]{5-min metrics, metadata; reads models and history} ([xshift=-0.6cm]mongo.north);
+\draw[parr] (track.east) -- node[lab, above]{\texttt{tracked\_games}} ++(1.6,0) |- ([yshift=0.35cm]mongo.west);
+\draw[arr] (agg.east) -| node[lab, pos=0.3, above]{hourly aggregates, deletes} ([xshift=-0.6cm]mongo.south);
+\draw[biarr] (retrain.east) -| node[lab, pos=0.3, above]{history $\rightarrow$ coefficients} (mongo.south);
+\draw[biarr] (match.south) -- ++(0,-1.1) -| node[lab, pos=0.25, below]{games $\rightarrow$ \texttt{bv\_matches} (run by hand or after the backfill)} ([xshift=0.6cm]mongo.south);
+\draw[arr] (boot.west) -- ++(-0.7,0) |- node[lab, pos=0.75, below]{\texttt{bootstrap.json} loaded by \texttt{mongo-init}; backfilled history up to T0} ([xshift=1.2cm]mongo.south |- 0,-10.0) -- ([xshift=1.2cm]mongo.south);
+\draw[thick, draw=kfcgray] (fill.south) -- (fill.south |- 0,-10.0);
+\draw[arr] (mongo) -- node[lab, above]{queries} (dash);
+
+% ---------------- legend
+\node[box, text width=2.2cm, minimum height=0.8cm, font=\sffamily\scriptsize] (l1) at (5.6,-6.2) {implemented};
+\node[box, plan, text width=2.2cm, minimum height=0.8cm, font=\sffamily\scriptsize, right=0.6cm of l1] (l2) {planned};
+\node[tag] at (l2.north east) {PLANNED};
+\draw[arr] ([yshift=-0.9cm]l1.south west) -- node[lab, below]{implemented flow} ++(2.6,0);
+\draw[parr] ([yshift=-0.9cm]l2.south west) -- node[lab, below]{planned flow} ++(2.6,0);
+\draw[altarr] ([yshift=-1.9cm]l1.south west) -- node[lab, below]{implemented, not used in the demo} ++(6.0,0);
+\node[font=\sffamily\bfseries, anchor=south west] at ([yshift=0.15cm]l1.north west) {Legend};
+\end{tikzpicture}

@@ -63,6 +63,17 @@ def _observation(event: dict) -> Observation | None:
     return None
 
 
+def _observations(events: list[dict]) -> list[Observation]:
+    return [o for o in map(_observation, events) if o is not None]
+
+
+def game_buckets(events: list[dict]) -> list[Observation]:
+    """5-minute buckets of one game's events (same event dicts as aggregate_game): the player/visit
+    observation kept per bucket by `latest_per_bucket`, in time order. aggregate_game computes its hours
+    from these; the ml dataset builder writes them as its 5-minute buckets."""
+    return latest_per_bucket(_observations(events))
+
+
 def _latest(events, key):
     """The event with the latest ts; equal ts decided by the values (never by input order)."""
     return max(events, key=key, default=None)
@@ -76,8 +87,8 @@ def aggregate_game(events: list[dict], hours: list[datetime]) -> list[dict]:
     least one metric field: {"hour_ts", and the present fields of METRIC_FIELDS}.
     """
     wanted = set(hours)
-    observations = [o for o in map(_observation, events) if o is not None]
-    buckets = latest_per_bucket(observations)
+    observations = _observations(events)  # all of them, for peak_players
+    buckets = game_buckets(events)
     deltas = visit_deltas(buckets)  # one chain over the whole window equals per-hour chaining
 
     per_hour: dict[datetime, dict] = {h: {"buckets": [], "deltas": [], "peak": None, "game": [], "votes": []}

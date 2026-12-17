@@ -5,8 +5,8 @@
 
 ## General
 
-- Location: `/data/master` (Docker volume, see [infra](../infra/README.md)).
-- Format: Parquet, Snappy-compressed, written by the Spark file sink. Its `_spark_metadata` log lists the committed files: readers read the directory with Spark (`spark.read.parquet("/data/master")`), which follows that log, and never list the Parquet files themselves.
+- Location: `hdfs://namenode:8020/gametrend/master`, a directory in HDFS (see [infra § HDFS](../infra/README.md#hdfs)); the path is `MASTER_DIR` of batch.
+- Format: Parquet, Snappy-compressed, written by the Spark file sink. Its `_spark_metadata` log lists the committed files: readers read the directory with Spark (`spark.read.parquet(MASTER_DIR)`), which follows that log, and never list the Parquet files themselves.
 - Append-only; kept for the whole project. Never rewritten or deleted.
 - Content: every event from both [Kafka topics](kafka-topics.md) that passes the contract check, all kinds (`game`, `votes`, `sort`, `meta`, `players`), with the fields and meaning defined there. Records that fail the check are dropped and counted by the sink, as by the other consumers; they are not part of the dataset. Metadata (`meta`) and the update history (`updated` in `game`) are included, so `games` and `game_metrics_hourly` can be rebuilt from Parquet (see [batch recovery](../batch/README.md#recovery-and-authority)).
 
@@ -25,7 +25,7 @@ Types of the Kafka fields: integers int64; ISO-8601 timestamps (`ts`, `updated`,
 
 A null is an absent field, never a substitute value ([conventions § Missing values](conventions.md#missing-values)).
 
-Partitioning: `platform`, then `date` (`/data/master/platform=roblox/date=2026-11-06/...`). Replayed events with an old `ts` land in the partition of their observation date.
+Partitioning: `platform`, then `date` (`.../gametrend/master/platform=roblox/date=2026-11-06/...`). Replayed events with an old `ts` land in the partition of their observation date.
 
 ## Duplicates
 

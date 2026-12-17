@@ -17,8 +17,9 @@ GAME_METRICS = "game_metrics"
 GAMES = "games"
 
 PLAYER_FIELDS = {
-    "roblox": ("players", "visits", "favorites", "updated", "new_visits", "growth_1h", "growth_3h", "growth_24h"),
-    "steam": ("players", "growth_1h", "growth_3h", "growth_24h"),
+    "roblox": ("players", "visits", "favorites", "updated", "new_visits", "growth_1h", "growth_3h", "growth_24h",
+               "trend_score", "projection_3h"),
+    "steam": ("players", "growth_1h", "growth_3h", "growth_24h", "projection_3h"),
 }
 VOTES_FIELDS = ("up", "down")
 META_FIELDS = {
@@ -59,7 +60,7 @@ def _metrics_key(platform: str, gid: int, bucket) -> dict:
 def player_op(u: PlayerUpdate) -> UpdateOne:
     e = u.event
     values = {"players": e.players, "visits": e.visits, "favorites": e.favorites, "updated": e.updated,
-              "new_visits": u.new_visits, **u.growths}
+              "new_visits": u.new_visits, **u.growths, **u.scores}
     group = PLAYER_FIELDS[e.platform]
     values = {k: v for k, v in values.items() if k in group}
     return guarded_upsert(_metrics_key(e.platform, e.id, u.bucket), "observed_at", e.observed_at, values, group)

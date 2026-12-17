@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Archive all events in the Parquet master dataset, compute authoritative hourly aggregates, apply retention to 5-minute metrics and rebuild the tracked set daily. Not responsible for clone matching ([matching](../matching/README.md)) or model training ([ml](../ml/README.md)), although it schedules them.
+Archive all events in the Parquet master dataset, compute authoritative hourly aggregates, apply retention to 5-minute metrics and rebuild the tracked set daily. Not responsible for clone matching ([matching](../matching/README.md)) or model training ([ml](../ml/README.md)), although it schedules matching and the daily model retraining.
 
 ## Owner
 
@@ -15,9 +15,10 @@ Package C, see [owners](../README.md#owners).
 | Kafka -> Parquet sink | in-progress | |
 | hourly aggregates | in-progress | |
 | retention sweep | in-progress | |
-| batch cycle (loop service) | in-progress | sink, aggregates, retention; training not scheduled yet |
+| batch cycle (loop service) | in-progress | sink, aggregates, retention |
 | tracked set rebuild (daily) | planned | |
 | daily jobs (matching, saturation) | planned | |
+| daily model retraining step | implemented | training logic in [ml](../ml/README.md#training-runs) |
 
 ## Inputs
 
@@ -43,9 +44,10 @@ One long-running process (`python -m gametrend.batch`, service `batch`) with one
 
 1. **Sink** (Kafka -> Parquet).
 2. **Hourly aggregates**, then the **retention sweep**: one step; the sweep runs only after the aggregates succeeded.
-3. A pause of `BATCH_INTERVAL_S` seconds of wall time (default 3600). This is scheduling, not processing logic (AGENTS.md rule 8): for an accelerated replay it is set by hand to about 3600 / acceleration ([RUNNING.md](../RUNNING.md#running-each-area)). Running more often gains nothing: the aggregates only take closed hours and nobody reads Parquet live.
+3. **Daily model retraining** ([ml](../ml/README.md#training-runs)), unless `ML_RETRAIN=off`: each cycle checks the trigger (closed hours up to the end of a new evaluation day + 3 h, at least 3 complete days, a model and platform without a `retrain` document for that day) and trains only then. Its own step: failures of the sink or the aggregates do not stop it, and its failure is logged like theirs.
+4. A pause of `BATCH_INTERVAL_S` seconds of wall time (default 3600). This is scheduling, not processing logic (AGENTS.md rule 8): for an accelerated replay it is set by hand to about 3600 / acceleration ([RUNNING.md](../RUNNING.md#running-each-area)). Running more often gains nothing: the aggregates only take closed hours and nobody reads Parquet live.
 
-A step never overlaps with itself. Training and evaluation of the models ([ml](../ml/README.md)) are to be added after the retention sweep.
+A step never overlaps with itself. The bootstrap training run of [ml](../ml/README.md#training-runs) is a script started by hand before the replay, not a step of the cycle.
 
 **Failure policy:**
 
@@ -104,16 +106,16 @@ Tracked set rebuild, clone matching ([matching](../matching/README.md)), saturat
 
 | path | what it contains |
 |---|---|
-| `src/gametrend/batch/__main__.py` | entry point, `python -m gametrend.batch`: SparkSession, MongoDB client, the cycle forever; exit 1 on a dead SparkSession |
-| `src/gametrend/batch/config.py` | `Settings`, `settings_from_env` (`KAFKA_BOOTSTRAP`, `MONGO_URI`, `ARCHIVE_CHECKPOINT_DIR`, `MASTER_DIR`, `BATCH_MAX_OFFSETS_PER_TRIGGER`, `BATCH_INTERVAL_S`, `BATCH_RECOMPUTE_HOURS`, `BATCH_RETENTION_HOURS`) |
+| `src/gametrend/batch/__main__.py` | entry point, `python -m gametrend.batch`: SparkSession, MongoDB client, the cycle forever (with the ml retraining step unless `ML_RETRAIN=off`); exit 1 on a dead SparkSession |
+| `src/gametrend/batch/config.py` | `Settings`, `settings_from_env` (`KAFKA_BOOTSTRAP`, `MONGO_URI`, `ARCHIVE_CHECKPOINT_DIR`, `MASTER_DIR`, `BATCH_MAX_OFFSETS_PER_TRIGGER`, `BATCH_INTERVAL_S`, `BATCH_RECOMPUTE_HOURS`, `BATCH_RETENTION_HOURS`, `ML_RETRAIN` on / off) |
 | `src/gametrend/batch/archive.py` | master layout from the contract (`COLUMNS`, `EVENT_COLUMNS`, `KAFKA_COLUMNS`, `PARTITION_COLUMNS`, `SPARK_SCHEMA`), `to_row`, `rows_frame`, `map_frames` (the `mapInPandas` function) |
 | `src/gametrend/batch/sink.py` | Spark I/O of the sink: `read_kafka`, `to_master_rows`, `start_sink`, `run_sink` -> `SinkReport` |
 | `src/gametrend/batch/hours.py` | `partition_dates`, `data_now`, `hours_to_compute`, `chunks`, epoch-microsecond conversion |
-| `src/gametrend/batch/hourly.py` | `aggregate_game` (one game, its hours), `frame_events`, `aggregate_frame` (the `applyInPandas` function), `to_int`, `to_document`, `group_by_hour` |
-| `src/gametrend/batch/aggregate.py` | Spark I/O of the aggregates: `SparkMaster` (`latest_ts`, `earliest_ts`, `compute`), `compute_hours` (window, `dropDuplicates`, `applyInPandas`) |
+| `src/gametrend/batch/hourly.py` | `aggregate_game` (one game, its hours), `game_buckets` (one game's 5-minute buckets, which `aggregate_game` computes its hours from; also used by the [ml archive dataset](../ml/README.md#archive-dataset)), `frame_events`, `aggregate_frame` (the `applyInPandas` function), `to_int`, `to_document`, `group_by_hour` |
+| `src/gametrend/batch/aggregate.py` | Spark I/O of the aggregates: `has_data`, `list_partitions` (through Hadoop's FileSystem API, so `MASTER_DIR` is an `hdfs://` URL or a local path), `SparkMaster` (`latest_ts`, `earliest_ts`, `compute`), `compute_hours` (window, `dropDuplicates`, `applyInPandas`) |
 | `src/gametrend/batch/retention.py` | `hours_to_sweep`, `split_ids` |
 | `src/gametrend/batch/mongo.py` | `BatchStore` (`last_hour`, `write_hour` in a transaction, `sweep`), `replace_ops`, `SweepReport` |
-| `src/gametrend/batch/loop.py` | `hourly_step`, `run_cycle` (step isolation, `FailureStreak`), `run_forever`, `HourlyReport` |
+| `src/gametrend/batch/loop.py` | `hourly_step`, `run_cycle` (step isolation, `FailureStreak`, further steps through `extra`), `run_forever`, `HourlyReport` |
 
 ## Tests
 
@@ -121,11 +123,12 @@ Commands: [RUNNING.md](../RUNNING.md#running-tests). `tests/batch/`, no network,
 
 - archive: columns from the contract, Kafka metadata outside the event columns, native Spark types, a row of every kind, absent fields absent, `date` at midnight, invalid records (unknown topic, broken JSON, contract failure, a kind of the other platform, impossible dates), dtypes (`Int64`, UTC), a counter above 2^53 exact, missing as null and a real 0 kept, the empty frame, invalid records counted in `map_frames`;
 - hours: "now" over platforms, the first range from the archive start, open hour excluded, recompute window, no gap after a pause, chunks;
-- hourly: a Roblox and a Steam hour, a peak in the middle of a bucket, the predecessor hour not in the peak, zero players kept, `new_visits` absent without predecessor or after a reset, zero delta, the 1 h gap, several hours equal to one at a time, exact duplicates change nothing, the same key with different values in 20 orders gives one result, votes-only hour, no document without metric fields, float/NaN input as Spark gives it, `to_int` refusing inexact values;
+- hourly: a Roblox and a Steam hour, a peak in the middle of a bucket, the predecessor hour not in the peak, zero players kept, `new_visits` absent without predecessor or after a reset, zero delta, the 1 h gap, several hours equal to one at a time, exact duplicates change nothing, the same key with different values in 20 orders gives one result, votes-only hour, no document without metric fields, `game_buckets` (latest observation per bucket, votes skipped, the hour's `players` is its last bucket), float/NaN input as Spark gives it, `to_int` refusing inexact values;
 - retention and MongoDB: hours up to the cutoff, the cutoff hour not swept, demo retention, games without an hourly document kept, one transaction per hour, empty hours skipped, `Int64` and whole-document upserts;
-- cycle: first run from the archive start with the cutoff from data "now", recompute after the latest aggregate, a failing hour writing nothing and skipping the sweep, no data, sink and aggregates isolated, an ERROR with the streak on every failing cycle, a dead SparkSession ending the process;
-- config: required variables, defaults, overrides, invalid values, the 25 h minimum;
-- `spark` marker: the sink on a local stream (partitions, `_spark_metadata`, types, nulls, invalid count, checkpoint) and sink -> master -> hourly documents ("now", earliest event, replayed copies with other offsets, empty master).
+- cycle: first run from the archive start with the cutoff from data "now", recompute after the latest aggregate, a failing hour writing nothing and skipping the sweep, no data, sink and aggregates isolated, an ERROR with the streak on every failing cycle, a dead SparkSession ending the process, an extra step (retraining) isolated from the others with its own streak;
+- config: required variables, defaults, overrides, invalid values, the 25 h minimum, `ML_RETRAIN` (default on, `off` in any case, other values refused);
+- `spark` marker: the sink on a local stream (partitions, `_spark_metadata`, types, nulls, invalid count, checkpoint) and sink -> master -> hourly documents ("now", earliest event, replayed copies with other offsets, empty master), on local paths;
+- `hdfs` marker (with `spark`): the sink writes the master dataset to a temporary HDFS directory, and "now", the earliest event and the hourly documents read from it equal those of a local master.
 
 ## Open questions
 

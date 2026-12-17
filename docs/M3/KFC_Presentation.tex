@@ -1,0 +1,342 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usetheme{Madrid}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs,array}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,shapes.misc,fit,backgrounds,calc}
+
+\definecolor{kfcblue}{HTML}{185FA5}
+\definecolor{kfcteal}{HTML}{0F6E56}
+\definecolor{kfcpurple}{HTML}{534AB7}
+\definecolor{kfcgray}{HTML}{5F5E5A}
+\definecolor{lightblue}{HTML}{E6F1FB}
+\definecolor{lightteal}{HTML}{E1F5EE}
+\definecolor{lightpurple}{HTML}{EEEDFE}
+\definecolor{lightgray}{HTML}{F1EFE8}
+\definecolor{lightamber}{HTML}{FAEEDA}
+
+\setbeamertemplate{navigation symbols}{}
+\renewcommand{\arraystretch}{1.25}
+\newcommand{\ep}[1]{\texttt{\small #1}}
+% Section divider: a plain slide with the section title.
+\newcommand{\divider}[2]{%
+  \begin{frame}[plain]
+    \vfill
+    \centering
+    {\Huge\bfseries\color{kfcblue} #1\par}
+    \vspace{4mm}
+    {\color{kfcteal}\rule{0.25\linewidth}{1.5pt}\par}
+    \vspace{4mm}
+    {\large\color{kfcgray} #2\par}
+    \vfill
+  \end{frame}}
+
+\title{GameTrend Radar}
+\subtitle{Real-time trend analytics for Roblox and Steam games\\Project Milestone 3: analytical module}
+\author[Team KFC]{Bart\l{}omiej Borycki \and Micha\l{} Iwaniuk \and Jan Cwalina \and Mi\l{}osz Choda\'n}
+\institute[]{Team KFC}
+\date{}
+
+\begin{document}
+
+%----------------------------------------------------------------------
+\begin{frame}
+  \titlepage
+\end{frame}
+
+%======================================================================
+\divider{Overview}{problem, architecture, changes}
+
+%----------------------------------------------------------------------
+\begin{frame}{Problem and users}
+  \begin{itemize}
+    \item Roblox is driven by short trends; many mechanics come from Steam hits.
+    \item Users: Roblox developers, small studios, game-market analysts.
+    \item They ask three questions:
+    \begin{itemize}
+      \item What is rising right now?
+      \item Where did the trend come from?
+      \item How crowded is the niche?
+    \end{itemize}
+  \end{itemize}
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Core use case}
+  \centering
+  \resizebox{0.92\linewidth}{!}{\input{diagrams/business-process.tikz.tex}}
+  \vspace{2mm}
+
+  \small Monitor trending Roblox games and trace their possible Steam origin.
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Lambda architecture}
+  \centering
+  \resizebox{\linewidth}{!}{\input{diagrams/architecture.tikz.tex}}
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Analytical module}
+  \centering
+  \begin{tabular}{>{\bfseries}l l l l}
+    \toprule
+    Task & Type & Batch & Stream\\
+    \midrule
+    Trend score & regression & daily retraining & every 5 min\\
+    +3 h projection & regression & daily retraining & every 5 min\\
+    Clone matching & text similarity & \ep{bv\_matches} & --\\
+    Saturation & aggregation & -- & at query time\\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{5mm}
+  \small Both models: Spark MLlib linear regression on $\log(1+\text{players})$.
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Changes since Milestone 2}
+  \centering
+  \begin{tabular}{>{\bfseries}l l l}
+    \toprule
+    Topic & Milestone 2 & Milestone 3\\
+    \midrule
+    Training & once & bootstrap + daily retraining\\
+    Projection features & last 3 h slope & levels 24 h and 21 h ago\\
+    Evaluation & MAE & MAE, RMSE, $R^2$ vs baselines\\
+    Matching & one threshold & tracked 0.3, untracked 0.6\\
+    Demo & replay from start & backfill to T0, then replay\\
+    Batch storage & Docker volume & HDFS\\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{5mm}
+  \small Main reason: two planned features did not work on the 6-day archive.
+\end{frame}
+
+%======================================================================
+\divider{Models}{trend score and +3 h projection}
+
+%----------------------------------------------------------------------
+\begin{frame}{EDA: distribution of players}
+  \begin{columns}[c]
+    \begin{column}{0.64\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{figures/players_distribution.pdf}
+
+      \small Mean players per game, log scale, 6--10 Nov.
+    \end{column}
+    \begin{column}{0.34\textwidth}
+      \begin{itemize}
+        \item Right-skewed on both platforms.
+        \item Roblox: median 1,295, max 5.3M.
+        \item Steam spreads from $10^2$ to $10^5$.
+        \item So the models use $\log(1+\text{players})$.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{EDA: daily and weekly rhythm}
+  \begin{columns}[c]
+    \begin{column}{0.56\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{figures/players_over_time.pdf}
+
+      \small Total players per hour; grey: weekend.
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{itemize}
+        \item Strong daily rhythm; weekend +50\,\% on Roblox.
+        \item Yesterday's level helps, the last 3 h slope hurts.
+        \item Steam reports false zeros.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Trend score (Roblox)}
+  \begin{itemize}
+    \item Expected players from hour, weekend, genre, age, like ratio and the 7-day level.
+    \item The game's own growth is left out, so the score is not circular.
+  \end{itemize}
+  \vspace{4mm}
+  \[
+    \text{trend score} = \frac{\text{players}}{\max\bigl(1, \exp(\widehat{y})-1\bigr)}
+  \]
+  \vspace{2mm}
+  \begin{itemize}
+    \item Above 1: more players than expected; growth gives the direction.
+  \end{itemize}
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{+3 h projection (per platform)}
+  \begin{itemize}
+    \item Features: level now, 24 h ago, 21 h ago, target hour.
+    \item Learns ``now times yesterday's change over the next 3 h''.
+  \end{itemize}
+  \vspace{6mm}
+  \centering
+  \resizebox{0.85\linewidth}{!}{%
+  \begin{tikzpicture}[font=\sffamily\small,
+    pt/.style={circle, inner sep=2.2pt},
+    lab/.style={font=\sffamily\footnotesize, align=center}]
+    \draw[kfcgray, thick, -{Stealth[length=2.4mm]}] (0,0) -- (12,0) node[right, lab] {time};
+    % example players of one game: yesterday and today
+    \draw[kfcteal, thick] plot[smooth] coordinates {(0.6,0.5) (1.3,0.3) (2,0.2) (2.8,0.35) (3.6,0.8) (4.3,1.0) (5,1.2) (5.7,1.5) (6.4,1.45) (7.2,1.15) (8,1.0)};
+    \draw[kfcteal!60, thick, dotted] plot[smooth] coordinates {(8,1.0) (8.8,1.1) (9.6,1.45) (10.4,1.6) (11,1.85)};
+    \draw[kfcgray!60, dashed] (2,0.2) -- (5,1.2);
+    \draw[kfcblue, thick, dashed] (8,1.0) -- (11,2.2);
+    \node[pt, fill=kfcgray] at (2,0.2) {}; \node[lab, below=3mm] at (2,0) {$t-24$\,h};
+    \node[pt, fill=kfcgray] at (5,1.2) {}; \node[lab, below=3mm] at (5,0) {$t-21$\,h};
+    \node[pt, fill=kfcteal] at (8,1.0) {}; \node[lab, below=3mm] at (8,0) {now $t$};
+    \node[pt, fill=kfcblue] at (11,2.2) {}; \node[lab, below=3mm] at (11,0) {target $t+3$\,h};
+    \node[lab, text=kfcgray] at (3.0,1.4) {yesterday's change};
+    \node[lab, text=kfcblue] at (9.0,2.4) {projection};
+    \node[lab, text=kfcteal] at (1.1,0.85) {players};
+    \node[lab, text=kfcteal!70] at (11.6,1.75) {actual};
+  \end{tikzpicture}}
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Training and evaluation}
+  \centering
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[font=\sffamily\small,
+    box/.style={rectangle, rounded corners=3pt, thick, align=center, minimum height=1.1cm, text width=2.6cm},
+    bat/.style={box, draw=kfcteal, fill=kfcteal!12},
+    srv/.style={box, draw=kfcblue, fill=kfcblue!12},
+    arr/.style={-{Stealth[length=2.4mm]}, thick, draw=kfcgray}]
+    \node[bat] (arc) at (0,0.8) {Archive files\\(bootstrap)};
+    \node[bat] (mongo) at (0,-0.8) {MongoDB hourly\\(daily retraining)};
+    \node[bat] (fit) at (4,0) {Fit on training days\\(MLlib OLS)};
+    \node[bat, right=0.7cm of fit] (eval) {Evaluate on day $E$\\(never seen)};
+    \node[srv, right=0.7cm of eval] (coef) {\ep{model\_coeffs}\\\ep{model\_health}};
+    \node[srv, right=0.7cm of coef] (speed) {Speed layer\\scores live};
+    \draw[arr] (arc) -- (fit); \draw[arr] (mongo) -- (fit);
+    \draw[arr] (fit) -- (eval); \draw[arr] (eval) -- (coef); \draw[arr] (coef) -- (speed);
+  \end{tikzpicture}}
+
+  \vspace{6mm}
+  \begin{itemize}
+    \item Bootstrap: trained on 6--9 Nov, scores from the first minute.
+    \item Retraining: once per day of data; the newest model wins.
+  \end{itemize}
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Results (10 Nov 2026)}
+  \centering
+  \begin{tabular}{l l r r}
+    \toprule
+    \textbf{Model} & \textbf{Predictor} & \textbf{MAE} & \textbf{$R^2$ (log)}\\
+    \midrule
+    Expected players & model & \textbf{1,210} & \textbf{0.956}\\
+     & trailing level & 1,610 & 0.934\\
+    \midrule
+    +3 h, Roblox & model & \textbf{452} & \textbf{0.983}\\
+     & same time yesterday & 555 & 0.971\\
+    \midrule
+    +3 h, Steam & model & 1,553 & 0.743\\
+     & same time yesterday & \textbf{1,303} & \textbf{0.873}\\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{5mm}
+  \small MAE in players; bold: better predictor. Full table with RMSE in the report.
+\end{frame}
+
+%======================================================================
+\divider{Clone matching}{Steam hits and their Roblox counterparts}
+
+%----------------------------------------------------------------------
+\begin{frame}{Clone matching}
+  \begin{itemize}
+    \item New Steam games $\times$ Roblox search results for their title.
+  \end{itemize}
+  \[
+    \text{confidence} = 0.5 \cdot s_{\text{title}} + 0.5 \cdot s_{\text{desc}}
+  \]
+  \centering
+  \begin{tabular}{>{\bfseries}l l l}
+    \toprule
+    Hit & Score & Threshold\\
+    \midrule
+    Tracked & title + description, date rule & 0.3\\
+    Untracked & title only & 0.6\\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{4mm}
+  \small $s_{\text{title}}$: fuzzy token-set ratio; $s_{\text{desc}}$: TF--IDF cosine.
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Matching evaluation}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tabular}{l r r r}
+        \toprule
+        \textbf{Group} & \textbf{Thr.} & \textbf{Recall} & \textbf{Prec.}\\
+        \midrule
+        tracked & \textbf{0.3} & 1.00 & 1.00\\
+        \midrule
+        untracked & 0.5 & 1.00 & 0.09\\
+         & \textbf{0.6} & 1.00 & 0.13\\
+         & 0.8 & 0.60 & 0.34\\
+        \bottomrule
+      \end{tabular}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{itemize}
+        \item 63 labelled pairs, stratified by confidence.
+        \item Recall first: the user reviews every match.
+        \item Only 10 positives: an uncertain estimate.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+%======================================================================
+\divider{Results}{dashboard and status}
+
+%----------------------------------------------------------------------
+\begin{frame}{Dashboard: Trending now}
+  \centering
+  \includegraphics[height=0.72\textheight,width=\linewidth,keepaspectratio]{ss/trending.png}
+
+  \vspace{2mm}
+  \small Also: \emph{Game details}, \emph{Steam opportunities}, \emph{Health}.
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}{Status and next steps}
+  \begin{itemize}
+    \item Whole module runs on the replayed archive; master dataset on HDFS.
+    \item Live API mode tested against the real APIs.
+  \end{itemize}
+  \vspace{3mm}
+  \textbf{Next steps}
+  \begin{enumerate}
+    \item Models that beat their baselines everywhere.
+    \item Daily tracked set; matching in the batch cycle.
+    \item \ep{ingest\_stats} on \emph{Health}.
+    \item More labelled untracked pairs.
+  \end{enumerate}
+\end{frame}
+
+%----------------------------------------------------------------------
+\begin{frame}
+  \centering
+  \vspace{1cm}
+  {\Huge\bfseries\color{kfcblue} Thank you\par}
+  \vspace{8mm}
+\end{frame}
+
+\end{document}
