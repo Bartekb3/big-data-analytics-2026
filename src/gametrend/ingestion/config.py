@@ -27,6 +27,9 @@ ENDPOINT = {
 }
 
 MOCK_IDS_PATH = "/_mock/ids"
+# Real mode, until tracked_games exists: the collector's ID list (gametrend.collector.idlist), the games its
+# discovery jobs found on the real APIs
+DEFAULT_IDS_FILE = "~/gametrend-data/state/ids.json"
 
 USER_AGENT = "GameTrendRadar-student-project/0.1 (ingestion)"
 
@@ -80,6 +83,7 @@ class Settings:
     # upper limit of the spacing stays, so the 15 s rule holds at any speed
     speed: float = 1.0
     workers: int = 32
+    ids_file: str = DEFAULT_IDS_FILE
     base_url: dict = field(default_factory=dict)
 
     def __post_init__(self):
@@ -107,6 +111,7 @@ def settings_from_env(**overrides) -> Settings:
     env = {
         "mode": os.environ.get("INGEST_MODE"),
         "mock_url": os.environ.get("INGEST_MOCK_URL"),
+        "ids_file": os.environ.get("INGEST_IDS_FILE"),
         "kafka_bootstrap": os.environ.get("KAFKA_BOOTSTRAP"),
         "countries": tuple(c.strip() for c in os.environ["INGEST_ROBLOX_COUNTRIES"].split(",") if c.strip())
         if os.environ.get("INGEST_ROBLOX_COUNTRIES") else None,

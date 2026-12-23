@@ -79,3 +79,48 @@ def test_handler_passes_records_and_logs():
     make_handler("store", process=process, logger=Log())(_DF([{"topic": "t", "value": "v"}]), 3)
     assert seen == [(3, [("t", "v")], "store")]
     assert lines[0].startswith("batch 3:")
+
+
+def test_mongo_store_reads_with_the_projections():
+    from gametrend.speed.models import MODEL_PROJECTION
+    from gametrend.speed.windows import GAMES_PROJECTION
+
+    class Reader:
+        def __init__(self):
+            self.calls = []
+
+        def find(self, flt, projection):
+            self.calls.append(("find", flt, projection))
+            return iter([{"id": 1}])
+
+        def aggregate(self, pipeline):
+            self.calls.append(("aggregate", pipeline))
+            return iter([{"_id": {}}])
+
+    db = {"model_coeffs": Reader(), "games": Reader(), "game_metrics_hourly": Reader()}
+    store = MongoStore(db)
+    assert store.read_models() == [{"id": 1}] and db["model_coeffs"].calls == [("find", {}, MODEL_PROJECTION)]
+    assert store.read_games({"x": 1}) == [{"id": 1}] and db["games"].calls == [("find", {"x": 1}, GAMES_PROJECTION)]
+    assert store.aggregate_hourly([{"$match": {}}]) == [{"_id": {}}]
+    assert db["game_metrics_hourly"].calls == [("aggregate", [{"$match": {}}])]
+
+
+def test_handler_warns_about_invalid_models():
+    from collections import Counter
+
+    from gametrend.speed.microbatch import BatchReport
+
+    warnings, lines = [], []
+
+    class Log:
+        def info(self, line):
+            lines.append(line)
+
+        def warning(self, msg, *args):
+            warnings.append(msg % args)
+
+    def process(batch_id, records, store):
+        return BatchReport(batch_id, Counter(), invalid_models=["projection_3h/steam retrain ...: bad"])
+
+    make_handler("store", process=process, logger=Log())(_DF([]), 1)
+    assert warnings == ["model invalid: projection_3h/steam retrain ...: bad"] and len(lines) == 1

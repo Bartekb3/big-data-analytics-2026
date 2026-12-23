@@ -1,0 +1,31 @@
+﻿============================= test session starts ==============================
+platform linux -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0 -- /opt/venv/bin/python
+rootdir: /app
+configfile: pyproject.toml
+testpaths: tests
+collecting ... collected 656 items / 645 deselected / 11 selected
+
+tests/batch/test_aggregate_spark.py::test_now_earliest_and_hourly_documents PASSED [  9%]
+tests/batch/test_aggregate_spark.py::test_replayed_copies_with_other_offsets_change_nothing PASSED [ 18%]
+tests/batch/test_aggregate_spark.py::test_empty_master PASSED            [ 27%]
+tests/batch/test_sink_spark.py::test_sink_writes_partitioned_typed_rows_and_counts_invalid PASSED [ 36%]
+tests/batch/test_sink_spark.py::test_second_run_writes_only_new_records PASSED [ 45%]
+tests/ml/test_same_result.py::test_same_documents_with_the_spark_fit PASSED [ 54%]
+tests/ml/test_spark_fit.py::test_spark_fit_is_ordinary_least_squares PASSED [ 63%]
+tests/ml/test_spark_fit.py::test_spark_fit_is_repeatable PASSED          [ 72%]
+tests/ml/test_spark_fit.py::test_constant_column_is_skipped_before_spark PASSED [ 81%]
+tests/ml/test_spark_fit.py::test_numerical_failures_are_recognised PASSED [ 90%]
+tests/speed/test_job_spark.py::test_handler_on_a_spark_dataframe PASSED  [100%]
+
+=============================== warnings summary ===============================
+tests/batch/test_aggregate_spark.py::test_now_earliest_and_hourly_documents
+  /opt/venv/lib/python3.11/site-packages/pyspark/sql/pandas/utils.py:24: DeprecationWarning: The distutils package is deprecated and slated for removal in Python 3.12. Use setuptools or check PEP 632 for potential alternatives
+    from distutils.version import LooseVersion
+
+tests/ml/test_same_result.py: 170 warnings
+tests/ml/test_spark_fit.py: 12 warnings
+  /opt/venv/lib/python3.11/site-packages/pyspark/sql/pandas/conversion.py:485: DeprecationWarning: is_datetime64tz_dtype is deprecated and will be removed in a future version. Check `isinstance(dtype, pd.DatetimeTZDtype)` instead.
+    if should_localize and is_datetime64tz_dtype(s.dtype) and s.dt.tz is not None:
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+========= 11 passed, 645 deselected, 183 warnings in 61.92s (0:01:01) ==========

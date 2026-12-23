@@ -15,6 +15,17 @@ x-spark: &spark
     mongo-init:
       condition: service_completed_successfully
 
+# HDFS settings of namenode and datanode, written into the Hadoop config files by the image's starter script.
+# One datanode, so one replica; on a cluster dfs.replication goes back to 3 (architecture/infra/README.md).
+x-hdfs-env: &hdfs-env
+  CORE-SITE.XML_fs.defaultFS: hdfs://namenode:8020
+  HDFS-SITE.XML_dfs.replication: "1"
+  # Spark writes as root, the HDFS superuser is "hadoop"; no users or ACLs in this local deployment.
+  HDFS-SITE.XML_dfs.permissions.enabled: "false"
+  HDFS-SITE.XML_dfs.namenode.name.dir: /data/name
+  HDFS-SITE.XML_dfs.datanode.data.dir: /data/datanode
+  HADOOP_HEAPSIZE_MAX: 384m
+
 # Addresses inside the compose network; .env is not loaded, so the values for this computer cannot leak in.
 x-spark-env: &spark-env
   KAFKA_BOOTSTRAP: kafka:9092
@@ -101,7 +112,8 @@ services:
       start_period: 15s
 
   # Runs once when mongod is healthy: initiates rs0 if needed, waits for PRIMARY, creates the contract's indexes,
-  # then exits. Same rules as kafka-init: wait for it with "docker compose wait", or depend on it with
+  # loads the bootstrap model (infra/models/bootstrap.json, skipped when the file is missing), then exits.
+  # Same rules as kafka-init: wait for it with "docker compose wait", or depend on it with
   # service_completed_successfully.
   mongo-init:
     image: mongo:7.0.16
@@ -110,11 +122,56 @@ services:
         condition: service_healthy
     volumes:
       - ./infra/init-mongo.js:/init-mongo.js:ro
+      - ./infra/models:/models:ro
     # Paths the image declares as volumes; this service uses neither.
     tmpfs:
       - /data/db
       - /data/configdb
     command: ["mongosh", "--host", "mongodb", "--quiet", "--file", "/init-mongo.js"]
+
+  # HDFS name node: the file system namespace of the Parquet master dataset (hdfs://namenode:8020).
+  # Formats /data/name on the first start (ENSURE_NAMENODE_DIR); the volume keeps it across down + up.
+  namenode:
+    image: apache/hadoop:3.4.1
+    hostname: namenode
+    command: ["hdfs", "namenode"]
+    environment:
+      <<: *hdfs-env
+      ENSURE_NAMENODE_DIR: /data/name
+    ports:
+      - "127.0.0.1:9870:9870"    # HDFS web UI
+    mem_limit: 512m
+    volumes:
+      - hdfs-name:/data
+    # Only "does the name node answer": with data on the volume it stays in safe mode until the data node has
+    # reported its blocks, and the data node waits for this check, so it must not wait for safe mode to end.
+    healthcheck:
+      test: ["CMD-SHELL", "hdfs dfsadmin -safemode get"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  # HDFS data node: holds the blocks. Healthy once the name node lists it as live and has left safe mode, so a
+  # service that depends on it can write.
+  datanode:
+    image: apache/hadoop:3.4.1
+    hostname: datanode
+    command: ["hdfs", "datanode"]
+    environment:
+      <<: *hdfs-env
+    depends_on:
+      namenode:
+        condition: service_healthy
+    mem_limit: 512m
+    volumes:
+      - hdfs-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "hdfs dfsadmin -report 2>/dev/null | grep -q 'Live datanodes (1)' && hdfs dfsadmin -safemode get | grep -q OFF"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
 
   speed:
     <<: *spark
@@ -132,12 +189,21 @@ services:
     volumes:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
+      - ./api_test:/app/api_test:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
       - speed-checkpoint:/data/checkpoints/speed
 
   batch:
     <<: *spark
     command: ["python", "-m", "gametrend.batch"]
+    # Replaces the shared depends_on (a YAML merge is not deep), so it lists the init services again.
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      mongo-init:
+        condition: service_completed_successfully
+      datanode:
+        condition: service_healthy
     # batch logs step failures and keeps cycling; it exits only when its SparkSession is dead, and then
     # resumes from the sink checkpoint and the hourly aggregates already in MongoDB.
     restart: on-failure:5
@@ -145,25 +211,28 @@ services:
       <<: *spark-env
       SPARK_DRIVER_MEMORY: 1500m
       ARCHIVE_CHECKPOINT_DIR: /data/checkpoints/archive
-      MASTER_DIR: /data/master
+      # Parquet master dataset on HDFS: append-only, never deleted. "docker compose down -v" DELETES it too.
+      MASTER_DIR: hdfs://namenode:8020/gametrend/master
       # Optional, defaults in src/gametrend/batch/config.py. Accelerated replay: BATCH_INTERVAL_S ~ 3600 / speed,
       # BATCH_RETENTION_HOURS e.g. 48 (minimum 25).
       BATCH_INTERVAL_S: ${BATCH_INTERVAL_S:-3600}
       BATCH_RETENTION_HOURS: ${BATCH_RETENTION_HOURS:-336}
+      # Daily model retraining step: on / off (e.g. off for the demo: speed keeps the bootstrap model)
+      ML_RETRAIN: ${ML_RETRAIN:-on}
     mem_limit: 2560m
     ports:
       - "127.0.0.1:4041:4040"    # Spark UI
     volumes:
       - ./src:/app/src:ro
       - ./tests:/app/tests:ro
+      - ./api_test:/app/api_test:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
       - archive-checkpoint:/data/checkpoints/archive
-      # Parquet master dataset: append-only, never deleted. "docker compose down -v" DELETES it too.
-      - master-data:/data/master
 
 volumes:
   kafka-data:
   mongo-data:
   speed-checkpoint:
   archive-checkpoint:
-  master-data:
+  hdfs-name:
+  hdfs-data:

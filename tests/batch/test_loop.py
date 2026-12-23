@@ -158,3 +158,16 @@ def test_report_format_mentions_kept_documents():
                      sweep=SweepReport(hours=2, deleted=10, kept_games=1, oldest_kept=t(6, 9)))
     text = r.format()
     assert "deleted=10" in text and "kept_without_hourly=1" in text
+
+
+def test_extra_step_runs_after_the_others_with_its_own_streak():
+    log, calls = Log(), []
+    retrain_s = FailureStreak("model retraining")
+    extra = ((retrain_s, lambda: calls.append("retrain") or Ok("retrain ok")),)
+    run_cycle(boom, boom, FailureStreak("sink"), FailureStreak("hourly aggregates"), lambda: t(6, 10),
+              lambda: True, log, extra=extra)
+    assert calls == ["retrain"]  # failing sink and aggregates do not stop it
+    assert log.lines[-1] == ("INFO", "retrain ok")
+    run_cycle(lambda: Ok("s"), lambda: Ok("h"), FailureStreak("sink"), FailureStreak("hourly aggregates"),
+              lambda: t(6, 11), lambda: True, log, extra=((retrain_s, boom),))
+    assert log.lines[-1][0] == "ERROR" and "model retraining failed 1 cycle(s)" in log.lines[-1][1]

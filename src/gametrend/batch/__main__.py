@@ -7,6 +7,9 @@ from datetime import datetime, timezone
 
 from pymongo import MongoClient
 
+from ..ml.retrain import MongoModelStore, retrain_step
+from ..ml.sources import MongoSource
+from ..ml.spark_fit import spark_fit
 from .aggregate import SparkMaster
 from .config import settings_from_env
 from .loop import FailureStreak, SparkDead, hourly_step, run_cycle, run_forever
@@ -35,9 +38,16 @@ def main() -> int:
     store = BatchStore(client, client[settings.database])
     master = SparkMaster(spark, settings.master_dir)
     sink_streak, hourly_streak = FailureStreak("sink"), FailureStreak("hourly aggregates")
-    log.info("batch starting: interval %ss, recompute %d h, retention %d h, maxOffsetsPerTrigger %d, master %s",
-             settings.interval_s, settings.recompute_hours, settings.retention_hours,
-             settings.max_offsets_per_trigger, settings.master_dir)
+    log.info("batch starting: interval %ss, recompute %d h, retention %d h, maxOffsetsPerTrigger %d, master %s, "
+             "ml retrain %s", settings.interval_s, settings.recompute_hours, settings.retention_hours,
+             settings.max_offsets_per_trigger, settings.master_dir, "on" if settings.ml_retrain else "off")
+
+    extra = ()
+    if settings.ml_retrain:
+        db = client[settings.database]
+        models, source, fit, warned = MongoModelStore(client, db), MongoSource(db), spark_fit(spark), set()
+        extra = ((FailureStreak("model retraining"),
+                  lambda: retrain_step(store.last_hour(), models, source, fit, warned)),)
 
     def cycle():
         run_cycle(
@@ -46,6 +56,7 @@ def main() -> int:
             sink_streak=sink_streak, hourly_streak=hourly_streak,
             clock=lambda: datetime.now(timezone.utc),  # failure log only, never processing logic
             spark_alive=lambda: spark_alive(spark),
+            extra=extra,
         )
 
     try:

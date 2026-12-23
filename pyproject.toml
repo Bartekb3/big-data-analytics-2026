@@ -18,12 +18,36 @@ spark = [
     "pyarrow>=12,<16",
     "pyspark==3.5.9",
 ]
+# archive dataset builder (gametrend.ml.build_dataset) and the notebooks in notebooks/, on the host
+eda = [
+    "numpy>=1.24,<2",
+    "pandas>=2.2,<2.3",
+    "pyarrow>=12,<16",
+    "matplotlib>=3.8",
+    "seaborn>=0.13",
+    "jupyter>=1.0",
+]
+# Streamlit dashboard (streamlit run src/gametrend/dashboard/app.py), on the host
+dashboard = [
+    "pandas>=2.2,<2.3",
+    # 1.68: st.navigation at the top, ButtonColumn, st.echarts_chart, horizontal containers, st.badge
+    "streamlit>=1.68",
+]
+# clone matching (python -m gametrend.matching), on the host
+matching = [
+    "rapidfuzz>=3.0",
+    "scikit-learn>=1.4",
+]
 
 [dependency-groups]
 dev = [
+    # matching tests (same as the matching extra)
+    "rapidfuzz>=3.0",
+    "scikit-learn>=1.4",
     # same pandas/numpy as the Spark image, so host tests see the same behaviour
     "numpy>=1.24,<2",
     "pandas>=2.2,<2.3",
+    "pyarrow>=12,<16",  # ml dataset builder tests write Parquet
     "pytest>=8",
 ]
 
@@ -39,5 +63,8 @@ testpaths = ["tests"]
 addopts = "-m 'not live'"
 markers = [
     "spark: tests that start a local SparkSession (skip with -m 'not spark')",
+    "mongo: tests that need a real MongoDB (MONGO_URI; skipped without it, run with -m mongo)",
+    "hdfs: tests that need a real HDFS (HDFS_URL; skipped without it, run with -m hdfs in the batch container)",
+    "kafka: tests that need a real Kafka broker (KAFKA_BOOTSTRAP; skipped without it, run with -m kafka)",
     "live: tests that call the real APIs; never run by default (run with -m live)",
 ]

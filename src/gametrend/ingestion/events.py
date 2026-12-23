@@ -98,6 +98,8 @@ def parse_roblox_games(body, request_ts: str | None) -> Parsed:
         return out
     for item in items:
         gid = _int_id(item.get("id")) if isinstance(item, dict) else None
+        if gid == 0:  # placeholder for a game Roblox cannot return: "[TITLE UNAVAILABLE]", dates in year 1
+            gid = None
         ts = unit_ts(item, request_ts) if gid is not None else None
         if ts is None:
             out.dropped += 1

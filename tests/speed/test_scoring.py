@@ -1,13 +1,18 @@
-from datetime import timezone
+import math
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from gametrend.common.features import (Trailing, expected_players_features, predict, projection,
+                                       projection_features, trend_score)
 from gametrend.common.metrics import Observation
+from gametrend.speed.models import select_models
 from gametrend.speed.parse import MetaEvent, VotesEvent
-from gametrend.speed.scoring import (doc_to_observation, history_by_game, reduce_metas, reduce_players,
-                                     reduce_votes, score_game, score_players)
+from gametrend.speed.scoring import (NO_TRAILING, GameContext, doc_to_observation, game_contexts, games_by_id,
+                                     history_by_game, reduce_metas, reduce_players, reduce_votes, score_game,
+                                     score_players, trailing_by_game)
 
-from .helpers import doc, pe, t
+from .helpers import doc, hourly_row, model_doc, pe, t
 
 
 def chosen_of(*events):
@@ -134,3 +139,113 @@ def test_score_players_uses_each_games_own_history():
     updates = score_players(reduced, history)
     assert [(u.event.id, u.growths["growth_1h"]) for u in updates] == [(1, 100.0), (2, -50.0)]
     assert all(u.bucket.tzinfo == timezone.utc for u in updates)
+
+
+# ------------------------------------------------------------------ model scores (trend score, projection)
+
+LEVELS = ["Action", "RPG"]
+PROJ = select_models([model_doc(coeffs={"level": 1.0, "level_24h": -0.5, "level_21h": 0.5,
+                                         "target_hour_15": 0.1})]).get("projection_3h", "roblox")
+EXP = select_models([model_doc(model="expected_players", coeffs={"age_days": 0.01, "trailing_level": 0.8,
+                                                                 "like_ratio": 0.3, "genre_RPG": 0.2, "hour_12": 0.1},
+                               genre_levels=LEVELS)]).get("expected_players", "roblox")
+CREATED = datetime(2026, 1, 1, tzinfo=timezone.utc)
+FULL = Trailing(24, 3.0, 0.9)
+
+
+def _history_hours(*hours_back, players=100, base=t("12:00")):
+    return [Observation(base - timedelta(hours=h) + timedelta(minutes=2), players=players + h) for h in hours_back]
+
+
+def test_projection_uses_references_anchored_on_the_bucket_start():
+    hist = _history_hours(24, 21, 2)  # observed at 12:02 and 15:02 the day before, 10:02 (not a reference)
+    [u] = score_game(chosen_of(pe(t("12:04"), players=120)), hist, GameContext(projection=PROJ))
+    refs = {24: 124, 21: 121}
+    expected = projection(predict(PROJ.coeffs, projection_features(t("12:00"), 120, refs)))
+    assert u.scores == {"projection_3h": pytest.approx(expected)}
+
+
+def test_projection_absent_with_a_missing_reference_or_without_model():
+    [u] = score_game(chosen_of(pe(t("12:04"), players=120)), _history_hours(24), GameContext(projection=PROJ))
+    assert u.scores == {}
+    [u] = score_game(chosen_of(pe(t("12:04"), players=120)), _history_hours(24, 21), GameContext())
+    assert u.scores == {}
+
+
+def test_projection_references_can_come_from_the_micro_batch():
+    evs = [pe(t("12:02", day=5), players=80), pe(t("15:02", day=5), players=90), pe(t("12:02"), players=100)]
+    updates = score_game(chosen_of(*evs), [], GameContext(projection=PROJ))
+    assert "projection_3h" not in updates[0].scores and "projection_3h" not in updates[1].scores
+    assert "projection_3h" in updates[2].scores  # refs at 24 h and 21 h from the earlier buckets
+
+
+def test_trend_score_with_the_common_features():
+    ctx = GameContext(expected=EXP, created=CREATED, genre_l1="RPG", trailing={t("12:00"): FULL})
+    [u] = score_game(chosen_of(pe(t("12:04"), players=50)), [], ctx)
+    f = expected_players_features(t("12:00"), CREATED, "RPG", LEVELS, FULL)
+    assert f["genre_RPG"] == 1.0 and f["hour_12"] == 1.0
+    assert u.scores == {"trend_score": pytest.approx(trend_score(50, predict(EXP.coeffs, f)))}
+
+
+def test_trend_score_takes_the_trailing_values_of_the_bucket_hour():
+    ctx = GameContext(expected=EXP, created=CREATED, trailing={t("12:00"): FULL, t("13:00"): Trailing(30, 1.0, 0.5)})
+    a, b = score_game(chosen_of(pe(t("12:57"), players=50), pe(t("13:01"), players=50)), [], ctx)
+    assert a.scores["trend_score"] != b.scores["trend_score"]
+
+
+@pytest.mark.parametrize("ctx", [
+    GameContext(created=CREATED, trailing={t("12:00"): FULL}),                         # no model
+    GameContext(expected=EXP, trailing={t("12:00"): FULL}),                            # no created
+    GameContext(expected=EXP, created=CREATED, trailing={t("12:00"): Trailing(23, 3.0, 0.5)}),  # cold start
+    GameContext(expected=EXP, created=CREATED),                                        # no hourly documents
+])
+def test_trend_score_absent(ctx):
+    [u] = score_game(chosen_of(pe(t("12:04"), players=50)), [], ctx)
+    assert "trend_score" not in u.scores
+
+
+def test_no_players_gives_no_scores():
+    ctx = GameContext(expected=EXP, projection=PROJ, created=CREATED, trailing={t("12:00"): FULL})
+    [u] = score_game(chosen_of(pe(t("12:04"), players=None)), _history_hours(1, 2, 3), ctx)
+    assert u.scores == {}
+
+
+def test_zero_players_is_scored():
+    ctx = GameContext(expected=EXP, projection=PROJ, created=CREATED, trailing={t("12:00"): FULL})
+    [u] = score_game(chosen_of(pe(t("12:04"), players=0)), _history_hours(24, 21), ctx)
+    assert u.scores["trend_score"] == 0.0 and u.scores["projection_3h"] >= 0.0
+
+
+def test_contexts_give_steam_no_expected_model_and_roblox_its_games_values():
+    models = select_models([model_doc(model="expected_players", coeffs={"age_days": 0.1}),
+                            model_doc(platform="steam", coeffs={"level": 1.0})])
+    ctx = game_contexts([("roblox", 1), ("roblox", 2), ("steam", 730)], models,
+                        {1: {"created": CREATED, "genre_l1": "RPG"}}, {1: {t("12:00"): FULL}})
+    assert ctx[("roblox", 1)].expected is not None and ctx[("roblox", 1)].projection is None
+    assert ctx[("roblox", 1)].genre_l1 == "RPG" and ctx[("roblox", 1)].trailing == {t("12:00"): FULL}
+    assert ctx[("roblox", 2)].created is None and ctx[("roblox", 2)].trailing == {}
+    assert ctx[("steam", 730)].expected is None and ctx[("steam", 730)].projection is not None
+
+
+def test_games_by_id_keeps_missing_values_absent():
+    out = games_by_id([{"id": 1, "created": CREATED, "genre_l1": "RPG"}, {"id": 2}])
+    assert out == {1: {"created": CREATED, "genre_l1": "RPG"}, 2: {}}
+    with pytest.raises(ValueError, match="tz_aware"):
+        games_by_id([{"id": 3, "created": datetime(2026, 1, 1)}])
+
+
+def test_trailing_rows_go_through_the_common_function():
+    rows = [hourly_row(1, t("12:00"), 2, math.log1p(9) + math.log1p(99), up=3, down=1, vote_at=t("10:00")),
+            hourly_row(1, t("13:00"), 0, 0.0),
+            hourly_row(2, t("12:00"), 30, 60.0, up=5, down=5, vote_at=None)]  # no usable votes: at is null
+    out = trailing_by_game(rows)
+    assert out[1][t("12:00")] == Trailing(2, (math.log1p(9) + math.log1p(99)) / 2, 0.75)
+    assert out[1][t("13:00")] == NO_TRAILING
+    assert out[2][t("12:00")] == Trailing(30, 2.0, 0.5)
+
+
+def test_trailing_rows_reject_naive_hours_and_non_integer_votes():
+    with pytest.raises(ValueError, match="tz_aware"):
+        trailing_by_game([hourly_row(1, datetime(2026, 11, 6, 12), 1, 1.0)])
+    with pytest.raises(ValueError, match="integer"):
+        trailing_by_game([hourly_row(1, t("12:00"), 1, 1.0, up=1.5, down=1, vote_at=t("11:00"))])
