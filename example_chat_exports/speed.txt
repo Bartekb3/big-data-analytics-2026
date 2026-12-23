@@ -1,0 +1,2219 @@
+
+> <ide_opened_file>The user opened the file priv\2026-11-14-173050-pastedcontent-id61e9.txt in
+  the IDE. This may or may not be related to the current
+  task.</ide_opened_file>
+
+> robimy teraz speed layer. common juz jest zrobione (metryki, delty wizyt,
+  growth itd), infra tez stoi (kafka, mongo z replica setem, obraz sparka,
+  serwis speed w compose pod profilem spark). ingestion wysyla juz eventy do
+  kafki z mocka.
+
+  najpierw przeczytaj AGENTS.md i potem docs speeda, common, kontrakty kafki i
+  mongo (game_metrics, games) i conventions. w docs speeda i common sa juz
+  zapisane ustalenia z poprzednich rozmow, wiec trzymaj sie ich.
+
+  jak ja to widze:
+  - spark streaming czyta oba topiki, parsuje jsona wg kontraktu
+  - foreachBatch, i w srodku normalny python + pymongo, bulk_write z tym
+  warunkiem na observed_at zeby starsza obserwacja nie nadpisala nowszej (dla
+  glosow osobno votes_observed_at)
+  - game i players ida do game_metrics w kubelkach 5 min, votes dopisuja glosy
+  do tego samego kubelka, meta idzie do games, sort olewamy calkiem
+  - new_visits i growth liczone funkcjami z common, lancuchowo per gra w
+  mikrobatchu, poprzednik i historia z mongo tymi waskimi oknami co juz
+  ustalilismy
+  - trend_score i projekcji na razie nie robimy bo nie ma ML, po prostu tych
+  pol nie ma
+  - checkpoint na wolumenie co juz jest w compose
+  - logika ma byc oddzielona od sparka i mongo zeby sie dalo testowac bez
+  dockera, testy ze sparkiem oznaczone i odpalane w kontenerze
+
+  uzyj skilla grilling i zadaj mi 5 najwazniejszych pytan, po jednym, kazde z
+  rekomendacja. szukaj miejsc gdzie cos moze sie rozjechac albo gdzie docs nie
+  mowia jasno. kodu jeszcze nie pisz, komend nie odpalaj tylko mi je dawaj
+
+● Skill(grilling)
+  ⎿  Successfully loaded skill
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Przeczytałem AGENTS.md, docs speeda i common, kontrakty (conventions,
+  kafka-topics, mongodb-collections), sygnatury w common/metrics.py i serwis
+  speed w compose. Twój plan zgadza się z ustaleniami w docs. Znalazłem jednak
+  kilka miejsc, w których coś może się rozjechać. Zadam 5 pytań, po jednym, od
+  tego, od którego zależy najwięcej.
+
+  ---
+
+  ❓ Q1 - Gdzie parsujemy i walidujemy eventy: w Sparku (from_json) czy w
+  czystym Pythonie wewnątrz foreachBatch?
+
+  Piszesz, że Spark parsuje JSON według kontraktu, a w foreachBatch jest zwykły
+  Python. Mamy dwie opcje:
+
+  - A. from_json w Sparku ze schematem-sumą wszystkich kindów na topik (playing
+    jest i w game, i w sort, players w Steam itd.). Problem: from_json przy złym
+    typie albo brakującym polu po cichu daje null. Event game bez playing
+    zapisałby wtedy kubełek bez players z nowym observed_at i nikt by tego nie
+    zauważył. Dodatkowo walidacja siedzi w Sparku, więc testy wymagają
+    @pytest.mark.spark.
+  - B. Spark tylko czyta Kafkę (topic, value jako string), w foreachBatch robimy
+    collect() na driver. Parsowanie, walidacja według kontraktu (wymagane pola,
+    ts z Z, inty), zamiana na Observation i budowa UpdateOne to czyste funkcje
+    w Pythonie. Zły event jest logowany i liczony, nie wywraca strumienia. Przy
+    naszym wolumenie (~0.5M eventów/dobę, local[*], wszystko w jednym JVM)
+    collect() nic nie kosztuje, a cała logika jest testowalna bez Sparka. Test
+    sparkowy sprawdza wtedy tylko wpięcie readStream -> foreachBatch.
+
+  Z wyboru wynika też drugie ustalenie: jedno streaming query subskrybujące oba
+  topiki, z jednym checkpointem w SPEED_CHECKPOINT_DIR, a nie dwa query.
+
+  ➡️ Rekomendacja: B. Spark tylko czyta oba topiki jednym query i oddaje surowe
+  stringi. Parsowanie i walidacja to czyste funkcje w src/gametrend/speed/.
+  Niepoprawny event jest pomijany z logiem i licznikiem, bez crasha. sort jest
+  odrzucany już na etapie parsowania.
+
+  Zgadzasz się?
+
+> Q1: B, jedno query na oba topiki, jeden checkpoint, sort odrzucany przy
+  parsowaniu. ok
+
+  ale dwie rzeczy:
+  - przy przyspieszonym replayu mikrobatch moze byc spory (kilkaset tys eventow
+  jak speed chwile postoi albo nadrabia po restarcie), wiec collect bez limitu
+  to proszenie sie o OOM przy tych limitach pamieci co mamy. daj
+  maxOffsetsPerTrigger z configu, z jakas sensowna domyslna wartoscia, i napisz
+  ile mniej wiecej to bedzie w MB
+  - nie pisz drugiej walidacji kontraktu od zera. w ingestion juz jest
+  walidator schematu eventow (validate). przenies go do common i niech
+  ingestion i speed uzywaja tego samego, wtedy jak sie zmieni kontrakt to w
+  jednym miejscu. testy ingestion maja dalej przechodzic
+
+  dawaj nastepne
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Oba punkty przyjmuję.
+
+  maxOffsetsPerTrigger: zmienna SPEED_MAX_OFFSETS_PER_TRIGGER, domyślnie 50 000.
+  Limit liczy się łącznie dla wszystkich partycji obu topików. Szacunek:
+  - event game w JSON ma ~150 B. Eventy meta z opisem mają 1–4 KB, ale ingestion
+    wysyła je tylko przy zmianie, więc jest ich mało;
+  - po stronie Pythona, po collect() i json.loads, z dictem, Observation i
+    UpdateOne, wychodzi ~1.5–2 KB na event. 50k eventów to ~100 MB w Pythonie i
+    ~25 MB w JVM podczas przekazywania;
+  - odczyt historii z Mongo dla takiego batcha to rząd 25 MB;
+  - budżet: kontener speed ma mem_limit 2g, z czego 1g to heap drivera i
+    ~300–400 MB narzut JVM. Na Pythona zostaje ~600 MB, więc zapas jest ~5x;
+  - przy ~0.5M eventów/dobę 50k to ~2.4 h danych na mikrobatch. Nadrobienie
+    całej retencji Kafki (72 h, ~1.5M eventów) zajmie ~30 mikrobatchy.
+
+  Walidator: SCHEMA i is_valid przenoszę do src/gametrend/common/ razem z mapą
+  topik -> platforma (dziś TOPIC w ingestion/config.py), bo speed potrzebuje
+  jej, żeby z topiku wywnioskować platform. after_mock_time zostaje w ingestion,
+  bo dotyczy tylko producenta. Testy is_valid przechodzą do tests/common/, a w
+  testach ingestion zmieniają się tylko importy. Bez shima re-eksportującego w
+  ingestion/validate.py, żeby nie było dwóch miejsc. Według tabeli ownerów
+  ingestion należy do pakietu A, a zgodnie z naszym wcześniejszym ustaleniem to
+  Twój pakiet, więc nie ma tu konfliktu z regułą 3.
+
+  ---
+
+  ❓ Q2 - Czy nowsza obserwacja w tym samym kubełku ma czyścić ($unset) pola
+  pochodne, których sama nie ma?
+
+  Wzorzec z docs robi tylko $set pól obecnych w evencie. Pola pochodne potrafią
+  jednak być nieobecne, i to poprawnie: new_visits przy resecie licznika albo
+  luce > 1 h, growth_* przy braku referencji w ±15 min albo referencji równej
+  zero. Przykład:
+
+  - kubełek 12:00, obserwacja z 12:01: zapisuje visits=1000, new_visits=50,
+    growth_24h=12.0;
+  - przychodzi nowsza obserwacja z 12:04 (dwa polle w jednym kubełku przez
+    jitter, retry albo replay mocka): licznik się zresetował, a referencja 24 h
+    wypada poza tolerancję;
+  - $set nadpisze visits i observed_at, ale new_visits=50 i growth_24h=12.0 ze
+    starej obserwacji zostaną. Dokument jest wtedy wewnętrznie sprzeczny, a
+    dashboard pokaże wartości, które dla aktualnej obserwacji nie istnieją. To
+    łamie zasadę „missing is not zero / absent field”, tylko w drugą stronę.
+
+  Proponuję: wszystkie pola grupy graczy (players, visits, favorites, updated,
+  new_visits, growth_1h/3h/24h) idą w jednym warunkowym UpdateOne na
+  observed_at. Obecne trafiają do $set, nieobecne do $unset. Pola głosów (up,
+  down, votes_observed_at) są poza tą grupą i nigdy nie są ruszane przez event
+  game, i odwrotnie. Dzięki jednemu UpdateOne odrzucona starsza obserwacja
+  odrzuca też swoje pola pochodne. To samo dla games: event meta to pełny
+  snapshot metadanych, więc opcjonalne pola, których nie ma w nowszym meta (np.
+  genre_l2, description), dostają $unset. Kontraktu to nie zmienia, bo speed
+  czyści tylko pola, których sam jest writerem. Dopiszę jedno zdanie do sekcji
+  „Buckets and deduplication” w docs speeda, żeby nie wyglądało to na
+  sprzeczność z „a write never overwrites a field it does not provide” w
+  conventions.
+
+  ➡️ Rekomendacja: tak. Jedna grupa pól na kind, $set obecnych i $unset
+  nieobecnych pól tej grupy, wszystko w jednym warunkowym UpdateOne. Tak samo
+  dla games.
+
+  Zgadzasz się?
+
+> Q1 dodatki ok, walidator do common bez shima, mapa topik->platforma tez.
+
+  ale twoj szacunek wolumenu jest z kosmosu. 0.5M/dobe to stara liczba z
+  propozycji, a realnie to bedzie wiecej: ok 1640 gier robloxa z eventem game
+  co minute daje ~2.4M/dobe, do tego votes ~470k i steam ~80k, czyli razem
+  okolo 3M/dobe. 50k na trigger to wiec ~25 min danych, a nie 2.4h. limit 50k
+  zostaw, ale popraw liczby w docs. i druga sprawa: przy przyspieszonym replayu
+  ingestion wypycha kilka tys eventow na sekunde, wiec speed musi przerobic
+  50k w kilkanascie sekund razem z odczytem historii i bulk_write. dopisz do
+  planu ze mierzymy czas mikrobatcha w logu (ile eventow, ile ms czytanie
+  mongo, ile ms zapis) zebysmy wiedzieli czy nadaza
+
+  Q2: tak, $set obecnych + $unset nieobecnych w ramach grupy pol, jeden
+  warunkowy UpdateOne, tak samo games. doprecyzowanie: w jednym mikrobatchu na
+  jedna gre i jeden kubelek ma isc max jeden UpdateOne na grupe (po
+  latest_per_bucket), a nie kilka po kolei, bo wtedy kolejnosc w bulk_write
+  unordered jest losowa
+
+  dawaj dalej
+
+● Poprawka przyjęta, mój szacunek wolumenu był zły. Liczby na nowo:
+
+  - ~3M eventów/dobę ≈ ~125k/h ≈ ~2.1k/min, więc 50k na trigger to ~24 min
+    danych;
+  - pamięć na mikrobatch zostaje bez zmian (~100 MB w Pythonie, ~25 MB w JVM,
+    ~25 MB historii z Mongo), bo zależy od liczby eventów, a nie od tego, ile
+    czasu danych obejmują;
+  - nadrobienie pełnej retencji Kafki (72 h, ~9M eventów) to ~180 mikrobatchy.
+
+  Ważny skutek: przy evencie game co minutę na kubełek 5-min przypada ~5
+  obserwacji jednej gry. Twoje doprecyzowanie z Q2 (najpierw latest_per_bucket,
+  potem max jeden UpdateOne na grupę pól, grę i kubełek) jest więc konieczne.
+  Bez niego na każdy kubełek szłoby kilka konkurujących zapisów. Kolejne
+  obserwacje tego samego kubełka w następnych mikrobatchach to normalny
+  przypadek, a nie rzadki edge case.
+
+  Liczby do poprawienia w docs (zrobię to razem z kodem, zgodnie z regułą 4):
+  szacunek w sekcji „Disk sizing” w infra/README.md
+  (architecture/infra/README.md) oraz nowa sekcja o rozmiarze mikrobatcha w docs
+  speeda.
+
+  Pomiar czasu: jedna linia logu na mikrobatch z polami: batch_id, liczba
+  eventów per kind, odrzucone przy walidacji, liczba gier, czas odczytu Mongo w
+  ms, czas liczenia w ms, czas bulk_write w ms, liczniki matched / upserted /
+  rejected (E11000) oraz czas całkowity. Mierzę time.monotonic() tylko w
+  warstwie I/O, nie w logice, więc reguła 8 nie jest naruszona.
+
+  Jeszcze jedno, bez pytania, bo to fakt z kontraktu: id, visits, favorites, up
+  i down zapisuję jako bson.Int64. Pymongo koduje pythonowego inta jako int32,
+  gdy wartość się mieści, więc bez tego dostalibyśmy mieszane typy wbrew
+  kontraktowi.
+
+  ---
+
+  ❓ Q3 - Jak speed startuje i co robi przy błędach: offsety, utrata danych w
+  Kafce, błędy Mongo?
+
+  Docs mówią tylko, że wznawiamy z checkpointu, jeśli przerwa jest krótsza niż
+  retencja Kafki. Brakuje trzech decyzji:
+
+  1. Pierwszy start bez checkpointu (np. po usunięciu wolumenu
+     speed-checkpoint): startingOffsets=earliest przerabia wszystko, co jest w
+     Kafce (do ~72–96 h), więc growth_24h od razu ma referencje. latest zaczyna
+     od zera i przez 24 h nie ma growth_24h, a przy dziurze new_visits jest
+     nieobecne.
+  2. Przerwa dłuższa niż retencja: przy domyślnym failOnDataLoss=true query po
+     restarcie wywala się na offsetach, których już nie ma, i bez ręcznego
+     kasowania checkpointu nie ruszy. Przy false loguje ostrzeżenie i jedzie
+     dalej od najstarszego dostępnego offsetu.
+  3. Błąd inny niż E11000 (Mongo niedostępne, timeout, BulkWriteError z innym
+     kodem): rzucamy wyjątek z foreachBatch, query pada, kontener się kończy
+     (compose nie ma restart policy) i restartujesz ręcznie. Spark powtórzy
+     wtedy ten sam mikrobatch. Jest to bezpieczne: już zapisane kubełki mają ten
+     sam observed_at, więc filtr ich nie dopasuje, powstanie E11000 i zapis
+     zostanie policzony jako odrzucony, a pola pochodne wyliczą się identycznie.
+     Alternatywa, czyli retry w środku z backoffem, to dodatkowy kod, a
+     idempotencja i tak już działa.
+
+  W BulkWriteError z ordered=False E11000 i inne błędy mogą przyjść razem:
+  liczymy te z kodem 11000, a jeśli jest choć jeden inny, rzucamy wyjątek.
+
+  ➡️ Rekomendacja: startingOffsets=earliest, failOnDataLoss=false (z
+  ostrzeżeniem w logu, dopisanym do sekcji „Recovery”), każdy błąd inny niż
+  E11000 wywraca query (fail fast, bez wewnętrznych retry), restart ręczny.
+
+  Zgadzasz się?
+
+> int64 ok, tak zostaw. liczby i log mikrobatcha tez ok
+  Q3: earliest, failOnDataLoss=false z ostrzezeniem, fail fast bez wewnetrznych
+  retry, E11000 liczone, a reszta bledow wywala. zgadzam sie
+  ale dwie rzeczy:
+  - restart reczny mi nie pasuje. na demo albo przy dluzszym przebiegu speed
+  sie wywali bo mongo chwile nie odpowie i nikt nie zauwazy, a dashboard stoi.
+  daj w compose dla speeda restart: on-failure (moze z jakims limitem prob
+  jesli compose to umie). dalej jest fail fast w kodzie, tylko kontener sam
+  wstaje i spark leci z checkpointu. dopisz to w infra docs jako wyjatek od
+  zasady "bez restart policy"
+  - przy powtorzonym mikrobatchu te E11000 od wlasnych juz zapisanych
+  dokumentow beda sie liczyly jako "rejected" i w logu bedzie wygladalo jakby
+  cos bylo nie tak. nie musisz tego rozrozniac w kodzie, ale napisz w logu/docs
+  ze rejected po restarcie to normalne, zeby nikt sie nie przestraszyl
+
+  dawaj nastepne
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Restart: dla speed w compose ustawiam restart: on-failure:5. Compose obsługuje
+  on-failure[:max-retries]. Kod dalej działa fail fast, a po wyjątku kontener
+  sam wstaje i Spark wznawia pracę z checkpointu. Praktyczna uwaga: pymongo
+  zgłasza błąd dopiero po serverSelectionTimeoutMS, domyślnie 30 s. Każda próba
+  to więc ~30 s czekania plus ~15 s startu Sparka, a 5 prób pokrywa
+  kilkuminutową niedostępność Mongo. Jeśli speed padnie 5 razy, to raczej przez
+  prawdziwy błąd, nie przez chwilowy problem, i będzie to widać w docker compose
+  ps (exited). Do infra/README.md (architecture/infra/README.md) dopiszę
+  wyjątek od zasady „Nothing restarts a stopped service” razem z uzasadnieniem.
+
+  Rejected po restarcie: licznik zostaje jeden, bez rozróżniania przyczyn. W
+  logu mikrobatcha pole będzie się nazywać rejected (older or already written),
+  a w sekcji „Recovery” w docs speeda dopiszę, że po restarcie albo replayu
+  wysoki rejected w pierwszym mikrobatchu jest normalny.
+
+  ---
+
+  ❓ Q4 - Okna historii: liczone per gra czy jedno okno na cały mikrobatch, i
+  gdzie ma żyć ta funkcja?
+
+  Znalazłem rozjazd (reguła 5): docs speeda w sekcji „Scoring” mówią, że
+  dokładny filtr okna jest w common, ale w common/metrics.py takiej funkcji nie
+  ma. Są tylko find_reference i growths, które dostają już gotową historię.
+  Common README mówi przy tym wprost, że common „is not a place for
+  area-specific helpers”. Batch tego okna nie potrzebuje, bo liczy z Parquetu,
+  więc to helper wyłącznie speeda.
+
+  Druga sprawa to sam kształt zapytania. Docs opisują okna per gra (first
+  ts/first observed_at/last observed_at każdej gry), czyli przy ~1640 grach $or
+  z ~6500 klauzulami (3 horyzonty i poprzednik na grę). Alternatywa: jedno okno
+  na mikrobatch, liczone z min i max po wszystkich grach, oraz jedno zapytanie
+  na platformę:
+
+  {platform, id: {$in: ids}, $or: [ts-zakres poprzednika, ts-zakres 1h, 3h,
+  24h]}
+
+  Indeks (platform, id, ts) obsłuży to dobrze. W normalnej pracy wszystkie gry w
+  mikrobatchu obejmują ten sam ~24-minutowy odcinek, więc nadmiarowy odczyt
+  jest pomijalny. To ~4 h kubełków na grę, czyli ~80k małych dokumentów (rząd
+  1–2 s i ~50 MB w Pythonie), co mieści się w budżecie kilkunastu sekund.
+  Poprzednika dla new_visits wybieramy potem w Pythonie per gra: najpóźniejszy
+  dokument z visits i ts < first ts tej gry. Tak samo wybieramy referencje dla
+  growths. Wynik jest identyczny jak przy oknach per gra, bo czyste funkcje i
+  tak filtrują dokładnie.
+
+  ➡️ Rekomendacja: jedno okno na mikrobatch i jedno zapytanie na platformę.
+  Funkcja licząca zakresy to czysta funkcja w src/gametrend/speed/ z testami
+  granic (−1 h−5 min, ±15 min, +5 min na observed_at po ts). Zdanie „the exact
+  filter is in common” w docs speeda poprawiam na odnośnik do tej funkcji w code
+  mapie speeda.
+
+  Zgadzasz się?
+
+> <ide_opened_file>The user opened the file
+  priv\chat_expor
+  ts\2026-11-14-173050-pastedcontent-id61e9.txt in the IDE. This may or may not
+  be related to the current task.</ide_opened_file>
+
+> restart on-failure:5 i nazwa rejected (older or already written) ok
+
+  Q4: helper w speedzie, nie w common, i poprawka docs. tak, zgadzam sie
+
+  ale jedno okno min..max na caly mikrobatch ma dziure. wystarczy jeden
+  spozniony event jednej gry sprzed np 2 dni (replay, restart ingestion) i min
+  leci 2 dni wstecz, a wtedy czytasz 2 dni historii dla wszystkich 1640 gier,
+  czyli setki tysiecy dokumentow i pewnie OOM. zrob tak: licz zakresy per gra
+  jak w docs, potem scal nakladajace sie przedzialy (merge interwalow) i
+  dopiero z tego zrob zapytanie {platform, id $in, $or po scalonych zakresach
+  ts}. w normalnej pracy wyjdzie z tego te same ~4 przedzialy co u ciebie, a
+  spozniony event doda tylko jeden waski przedzial a nie rozciagnie
+  wszystkiego. scalanie to czysta funkcja w speedzie z testami: normalny
+  przypadek, jeden spozniony event, rozlaczne przedzialy
+
+  dawaj ostatnie
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Przyjęte, Twoje rozwiązanie jest lepsze od mojego. Jedna uwaga, żeby nie było
+  niespodzianki. Scalone przedziały idą do jednego $or razem z id: {$in:
+  wszystkie gry}, więc wąski przedział spóźnionego eventu czytamy dla wszystkich
+  1640 gier, a nie tylko dla tej jednej. To dalej jest kilka wąskich
+  przedziałów (~4 × ~1 h, czyli dodatkowe ~50–80k małych dokumentów), a nie 2
+  dni historii, więc OOM nam nie grozi. Gdyby w logu czas odczytu Mongo okazał
+  się problemem, grupujemy gry po identycznym zestawie przedziałów i robimy
+  osobne zapytanie na grupę. Na razie tego nie robię. Testy scalania: normalny
+  przypadek, jeden spóźniony event, przedziały rozłączne oraz stykające się
+  końcami. Przy tym ostatnim przypadku trzeba ustalić, czy granice są domknięte,
+  bo zakres poprzednika jest prawostronnie otwarty, a zakresy growth domknięte.
+
+  ---
+
+  ❓ Q5 - Jak zostawiamy trend_score i projection_3h, skoro nie ma ML?
+
+  Sama decyzja „tych pól po prostu nie ma” nie łamie kontraktu: oba pola są
+  opcjonalne, a brak oznacza brak wartości. Open questions w ml już wymieniają
+  „no projection_3h coefficients yet” jako powód braku pola. Są jednak dwa
+  miejsca, które się rozjadą:
+
+  1. Docs speeda opisują stan docelowy. Purpose, Inputs (model_coeffs czytane na
+     start każdego mikrobatcha), moduł „live scoring (growth, trend score,
+     projection)” oraz open question o games i genre_l1 dla trend score. Jeśli
+     tego nie oznaczymy, ktoś (albo agent) zacznie dorabiać czytanie
+     model_coeffs.
+  2. Dashboard (dashboard/README.md:50 (architecture/dashboard/README.md#L50))
+     rankuje gry Robloxa po trend score. Bez tego pola „Trending now” dla
+     Robloxa nie ma po czym sortować. To obszar D, więc nie decyduję o nim w
+     kodzie speeda, ale muszę Ci to zgłosić (reguła 5).
+
+  Proponuję:
+  - speed w ogóle nie czyta model_coeffs i nie ma pustego „hooka” na model
+    (YAGNI, cel to zaliczenie);
+  - w docs speeda moduł „live scoring” rozbijam na growth + new_visits
+    (in-progress) oraz trend score + projection (planned, blocked: brak modeli
+    ml). model_coeffs w Inputs i istniejące open question o games zostają, z
+    dopiskiem, że dotyczą tego zablokowanego modułu;
+  - kontrakt bez zmian;
+  - do open questions speeda dodaję punkt dla D: „Roblox ranking in dashboard
+    needs trend_score, which is absent until ml exists; fallback (e.g. growth
+    like Steam)?”, z linkiem do dashboardu. Docs dashboardu nie ruszam, bo to
+    nie mój obszar.
+
+  ➡️ Rekomendacja: tak. Bez czytania model_coeffs, rozbity status w docs speeda,
+  kontrakt bez zmian, otwarte pytanie o ranking Robloxa przekazane D.
+
+  Zgadzasz się? To ostatnie z pięciu. Po Twojej odpowiedzi zbiorę wszystkie
+  ustalenia w jedno podsumowanie do potwierdzenia, zanim ruszę kod.
+
+> granice przy scalaniu: traktuj wszystko jako domkniete i stykajace sie
+  przedzialy scalaj. to tylko zapytanie, wiecej przeczytac nie szkodzi, a
+  dokladny filtr i tak robia czyste funkcje (poprzednik ts < first_ts, growth
+  +-15 min). grupowanie gier po przedzialach na razie nie, zgoda
+
+  Q5: zgadzam sie ze wszystkim. bez model_coeffs, bez hooka, status rozbity w
+  docs, kontrakt bez zmian, pytanie do D w open questions. w pytaniu do D
+  mozesz zasugerowac fallback na growth_1h dla robloxa, ale decyzja jego
+
+  zbierz teraz podsumowanie wszystkiego (Q1-Q5 plus dodatki): moduly i co w
+  ktorym, config i zmienne, co idzie do compose, co do docs, jakie testy. potem
+  implementacja
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Speed layer: podsumowanie ustaleń z Q1–Q5
+
+  Poniżej wszystkie ustalenia w jednym miejscu. Kod piszę dopiero po Twoim
+  potwierdzeniu.
+
+  Przepływ mikrobatcha
+
+  1. Spark ma jedno query subskrybujące roblox.snapshots,steam.players. Z Kafki
+     bierze tylko topic i value jako string, z jednym checkpointem w
+     SPEED_CHECKPOINT_DIR.
+  2. W foreachBatch robimy collect() na driverze. Rozmiar mikrobatcha ogranicza
+     maxOffsetsPerTrigger.
+  3. Parsowanie i walidacja wspólnym walidatorem z common. Platformę bierzemy z
+     mapy topik -> platforma. Niepoprawne eventy są pomijane i liczone, eventy
+     sort odrzucane.
+  4. Dla każdej gry liczymy zakresy ts (poprzednik i horyzonty 1h/3h/24h) i
+     scalamy je (domknięte, stykające się łączymy). Potem jedno zapytanie na
+     platformę: {platform, id $in, $or po scalonych zakresach} z projekcją
+     {platform, id, ts, observed_at, players, visits}.
+  5. Dla każdej gry: latest_per_bucket, potem łańcuch visit_deltas (poprzednik
+     to ostatni dokument z Mongo z visits i ts < first_ts tej gry), potem
+     growths na historii scalonej z kubełkami mikrobatcha.
+  6. Budowa operacji: maksymalnie jeden UpdateOne na grupę pól, grę i kubełek.
+     Obecne pola idą do $set, nieobecne do $unset, a guard opiera się na
+     observed_at, votes_observed_at albo games.observed_at. Pola id, visits,
+     favorites, up i down zapisujemy jako Int64. Pola trend_score i
+     projection_3h nie powstają.
+  7. bulk_write(ordered=False). E11000 liczymy jako rejected (older or already
+     written), każdy inny błąd rzuca wyjątek i kontener restartuje się sam.
+  8. Jedna linia logu na mikrobatch, opisana w tabeli „Config i compose” niżej.
+
+  Grupy pól
+
+  ┌─────────┬──────────────┬───────────────────┬────────────────────────────┐
+  │  kind   │   kolekcja   │       guard       │ $set, a gdy brak to $unset │
+  ├─────────┼──────────────┼───────────────────┼────────────────────────────┤
+  │         │              │                   │ players, visits,           │
+  │ Roblox  │ game_metrics │ observed_at       │ favorites, updated,        │
+  │ game    │              │                   │ new_visits,                │
+  │         │              │                   │ growth_1h/3h/24h           │
+  ├─────────┼──────────────┼───────────────────┼────────────────────────────┤
+  │ Roblox  │ game_metrics │ votes_observed_at │ up, down                   │
+  │ votes   │              │                   │                            │
+  ├─────────┼──────────────┼───────────────────┼────────────────────────────┤
+  │ Steam   │ game_metrics │ observed_at       │ players, growth_1h/3h/24h  │
+  │ players │              │                   │                            │
+  ├─────────┼──────────────┼───────────────────┼────────────────────────────┤
+  │ Roblox  │              │                   │ name, genre_l1, genre_l2,  │
+  │ meta    │ games        │ observed_at       │ description, created       │
+  │         │              │                   │ (Date)                     │
+  ├─────────┼──────────────┼───────────────────┼────────────────────────────┤
+  │ Steam   │              │                   │ name, genres, description  │
+  │ meta    │ games        │ observed_at       │ (z short_description),     │
+  │         │              │                   │ released (Date 00:00 UTC)  │
+  └─────────┴──────────────┴───────────────────┴────────────────────────────┘
+
+  Dwie drobne decyzje, które podjąłem sam. Kontrakt definiuje regułę remisu
+  tylko dla obserwacji graczy, więc dla dwóch różnych votes lub meta z
+  identycznym ts w jednym mikrobatchu wybieram deterministycznie:
+  - votes: wygrywa wyższe up, przy remisie wyższe down;
+  - meta: wygrywa event większy w porównaniu serializowanego JSON-a.
+
+  Nie zależy to od kolejności przyjścia eventów. Z Mongo przy równym ts i tak
+  wygrywa to, co już jest zapisane. Jeśli wolisz inaczej, powiedz.
+
+  Moduły
+
+  plik: common/events.py (nowy)
+  co zawiera: SCHEMA, is_valid przeniesione z ingestion/validate.py, mapa topik
+    <-> platforma przeniesiona z ingestion/config.py
+  Spark / Mongo: nie
+  ────────────────────────────────────────
+  plik: ingestion/validate.py
+  co zawiera: zostaje tylko after_mock_time, bez shima
+  Spark / Mongo: nie
+  ────────────────────────────────────────
+  plik: ingestion/runner.py, config.py
+  co zawiera: importy z common, usunięte TOPIC
+  Spark / Mongo: –
+  ────────────────────────────────────────
+  plik: speed/config.py
+  co zawiera: ustawienia z env
+  Spark / Mongo: nie
+  ────────────────────────────────────────
+  plik: speed/parse.py
+  co zawiera: (topic, value) -> typowane eventy (UTC datetime, int), odrzucenie
+    sort, liczniki niepoprawnych
+  Spark / Mongo: nie
+  ────────────────────────────────────────
+  plik: speed/windows.py
+  co zawiera: zakresy per gra, scalanie przedziałów, budowa filtra zapytania
+  Spark / Mongo: nie
+  ────────────────────────────────────────
+  plik: speed/scoring.py
+  co zawiera: redukcja per kubełek (game, votes, meta), łańcuch new_visits,
+  wybór
+    poprzednika, merge historii, growths
+  Spark / Mongo: nie
+  ────────────────────────────────────────
+  plik: speed/writes.py
+  co zawiera: budowa UpdateOne dla game_metrics i games ($set/$unset, Int64),
+    klasyfikacja BulkWriteError (11000 vs reszta)
+  Spark / Mongo: buduje operacje, nie łączy się z Mongo
+  ────────────────────────────────────────
+  plik: speed/job.py, __main__.py
+  co zawiera: readStream, foreachBatch, collect, odczyt i zapis Mongo, pomiar
+    czasu (time.monotonic) i log
+  Spark / Mongo: tak, cienka warstwa
+
+  Config i compose
+
+  element: KAFKA_BOOTSTRAP, MONGO_URI
+  wartość: już są w x-spark-env
+  gdzie: bez zmian
+  ────────────────────────────────────────
+  element: SPEED_CHECKPOINT_DIR
+  wartość: już jest w compose
+  gdzie: bez zmian
+  ────────────────────────────────────────
+  element: SPEED_MAX_OFFSETS_PER_TRIGGER
+  wartość: domyślnie 50000, w kodzie (speed/config.py), w compose tylko gdy
+    chcemy nadpisać
+  gdzie: kod
+  ────────────────────────────────────────
+  element: startingOffsets / failOnDataLoss
+  wartość: earliest / false + ostrzeżenie w logu
+  gdzie: kod, nie env
+  ────────────────────────────────────────
+  element: restart
+  wartość: on-failure:5 dla speed
+  gdzie: docker-compose.yml
+  ────────────────────────────────────────
+  element: linia logu na mikrobatch
+  wartość: batch_id, eventy per kind, niepoprawne, gry, ms odczytu Mongo, ms
+    liczenia, ms zapisu, matched / upserted / rejected (older or already
+    written), ms całkowity
+  gdzie: kod
+
+  Testy
+
+  Poniższe testy (common, ingestion, speed) nie potrzebują Sparka ani Dockera.
+  Używają fixture'ów z api_test/responses/ tam, gdzie mają sens.
+
+  - tests/common/: testy is_valid przeniesione z ingestion oraz mapa topik <->
+    platforma.
+  - tests/ingestion/: tylko zmienione importy, wszystko ma dalej przechodzić.
+  - tests/speed/:
+    - parse: każdy kind obu platform, sort odrzucany, zły JSON, brak wymaganego
+      pola, zły typ, meta z brakującymi polami opcjonalnymi;
+    - windows: granice zakresów (−1 h−5 min dla poprzednika, ±15 min i +5 min
+      dla observed_at po ts). Scalanie: normalny przypadek, jeden spóźniony
+      event, przedziały rozłączne, przedziały stykające się końcami;
+    - scoring:
+      - kilka obserwacji w jednym kubełku daje jeden wynik;
+      - łańcuch kilku kubełków w mikrobatchu z poprzednikiem z Mongo i bez
+        niego;
+      - kubełek istniejący w Mongo i nadpisany nowszą wersją z mikrobatcha;
+      - reset licznika i luka > 1 h dają brak new_visits;
+      - Steam bez visits;
+      - remisy w votes i meta;
+    - writes:
+      - $set / $unset w obrębie grupy;
+      - votes nie ruszają grupy graczy i odwrotnie;
+      - typy Int64 i Date;
+      - jeden UpdateOne na grupę, grę i kubełek;
+      - klasyfikacja BulkWriteError: same 11000, mieszane, inne.
+  - @pytest.mark.spark (w kontenerze): jeden test wpięcia. foreachBatch dostaje
+    DataFrame z kolumnami topic i value, a my sprawdzamy, że trafia do funkcji
+    przetwarzającej z podmienionym zapisem do Mongo. Nie potrzebuje Kafki ani
+    Mongo.
+
+  Docs (aktualizowane po Twoim potwierdzeniu, że kod działa)
+
+  - speed/README.md (architecture/speed/README.md):
+    - Purpose i Status: moduł „live scoring” rozbity na growth + new_visits
+      (in-progress) oraz trend score + projection (planned, zablokowany do czasu
+      modeli ml);
+    - grupy pól z $set/$unset i zasada jednego UpdateOne na grupę;
+    - parsowanie przez walidator z common;
+    - scalanie przedziałów zamiast „the exact filter is in common”;
+    - rozmiar mikrobatcha (~3M eventów/dobę, 50k ≈ 24 min danych, ~100 MB w
+      Pythonie) i linia logu;
+    - Recovery: earliest, failOnDataLoss=false oraz informacja, że wysoki
+      rejected po restarcie jest normalny;
+    - code map, Tests;
+    - open question dla D: ranking Robloxa bez trend_score, z sugestią fallbacku
+      na growth_1h; decyzja należy do D.
+  - common/README.md (architecture/common/README.md): Purpose obejmuje teraz
+    walidator kontraktu Kafki wspólny dla ingestion i speed; code map, Tests.
+  - ingestion/README.md (architecture/ingestion/README.md): code map (walidacja
+    jest teraz w common).
+  - infra/README.md (architecture/infra/README.md):
+    - wyjątek od zasady „Nothing restarts a stopped service” dla speed
+      (on-failure:5) z uzasadnieniem;
+    - poprawka szacunku wolumenu w „Disk sizing” (~3M eventów/dobę).
+  - RUNNING.md (architecture/RUNNING.md): uruchomienie speeda, wiersz speed w
+    tabeli, komenda testów sparkowych speeda.
+  - README.md (architecture/README.md) (indeks): status speed na in-progress.
+  - Kontrakty: bez zmian.
+
+  Według AGENTS.md pracujemy na branchu speed/<opis>. Teraz jesteś na
+  feat/ingestion (status czysty), więc:
+
+  git switch main
+  git pull
+  git switch -c speed/streaming-job
+
+  Jeśli feat/ingestion i feat/common-metrics nie są jeszcze w main, zrób branch
+  z feat/ingestion (git switch -c speed/streaming-job), bo speed potrzebuje kodu
+  common i walidatora.
+
+  Potwierdzasz to podsumowanie, łącznie z regułami remisu dla votes i meta? Po
+  Twoim „ok” i założeniu brancha zaczynam implementację.
+
+> <ide_opened_file>The user opened the file src\gametrend\ingestion\http.py in the IDE. This
+  may or may not be related to the current task.</ide_opened_file>
+
+> Dobra zaimplementuj i ja zweryfikuje
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Najpierw przenoszę walidator do common, potem piszę moduły speeda i testy.
+
+● Write(src\gametrend\common\kafka_contract.py)
+  ⎿  Wrote 65 lines to src\gametrend\common\kafka_contract.py
+       1 """Kafka event contract shared by the producers (ingestion) and
+         the consumers (speed).
+       2
+       3 Fields, types and topics: architecture/contracts/kafka-topics.md
+         . One implementation, so a contract
+       4 change is made in one place.
+       5 """
+       6
+       7 import re
+       8
+     … +57 lines (ctrl+o to expand)
+
+● Write(src\gametrend\ingestion\validate.py)
+  ⎿  Added 1 line, removed 55 lines
+       1 -"""Validation of events against the Kafka contract (architectur
+         -e/contracts/kafka-topics.md).                                  
+       1 +"""Producer-only checks. The contract check itself (`is_valid`)
+         + is shared: gametrend.common.kafka_contract.                   
+       2  
+       3  A record that fails validation is dropped by the producer and c
+          ounted (contract § General).
+       4  """
+       5  
+       6 -import re                                                      
+       6  from datetime import datetime, timezone
+       7  
+       9 -ISO_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d
+         -{3}Z$")                                                        
+      10 -DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")                      
+       8  
+      12 -                                                               
+      13 -def _int(v) -> bool:                                           
+      14 -    return isinstance(v, int) and not isinstance(v, bool)      
+      15 -                                                               
+      16 -                                                               
+      17 -def _str(v) -> bool:                                           
+      18 -    return isinstance(v, str)                                  
+      19 -                                                               
+      20 -                                                               
+      21 -def _iso(v) -> bool:                                           
+      22 -    return isinstance(v, str) and bool(ISO_UTC.match(v))       
+      23 -                                                               
+      24 -                                                               
+      25 -def _date(v) -> bool:                                          
+      26 -    return isinstance(v, str) and bool(DATE.match(v))          
+      27 -                                                               
+      28 -                                                               
+      29 -def _str_list(v) -> bool:                                      
+      30 -    return isinstance(v, list) and all(isinstance(x, str) for x
+         - in v)                                                         
+      31 -                                                               
+      32 -                                                               
+      33 -COMMON = {"kind": _str, "ts": _iso, "id": _int}                
+      34 -                                                               
+      35 -# (platform, kind) -> (required extra fields, optional extra fi
+         -elds); each field -> type check                                
+      36 -SCHEMA = {                                                     
+      37 -    ("roblox", "game"): ({"playing": _int, "visits": _int, "fav
+         -orites": _int, "updated": _iso}, {}),                          
+      38 -    ("roblox", "votes"): ({"up": _int, "down": _int}, {}),     
+      39 -    ("roblox", "sort"): ({"country": _str, "sort": _str, "rank"
+         -: _int, "playing": _int}, {}),                                 
+      40 -    ("roblox", "meta"): ({"name": _str},                       
+      41 -                         {"genre_l1": _str, "genre_l2": _str, "
+         -created": _iso, "description": _str}),                         
+      42 -    ("steam", "players"): ({"players": _int}, {}),             
+      43 -    ("steam", "meta"): ({"name": _str},                        
+      44 -                        {"genres": _str_list, "released": _date
+         -, "short_description": _str}),                                 
+      45 -}                                                              
+      46 -                                                               
+      47 -                                                               
+       9  def _parse_utc(value) -> datetime | None:
+      10      if not isinstance(value, str) or not value:
+      11          return None
+     ...
+      27      if limit is None or event_ts is None:
+      28          return False
+      29      return event_ts > limit
+      69 -                                                               
+      70 -                                                               
+      71 -def is_valid(platform: str, event: dict) -> bool:              
+      72 -    """True if the event has exactly the contract's fields, eve
+         -ry required one, all with the right type."""                   
+      73 -    schema = SCHEMA.get((platform, event.get("kind")))         
+      74 -    if schema is None:                                         
+      75 -        return False                                           
+      76 -    required, optional = schema                                
+      77 -    checks = {**COMMON, **required, **optional}                
+      78 -    if set(event) - set(checks):                               
+      79 -        return False  # only the fields listed in the contract 
+         -are sent                                                       
+      80 -    for name, check in {**COMMON, **required}.items():         
+      81 -        if name not in event or not check(event[name]):        
+      82 -            return False                                       
+      83 -    return all(check(event[name]) for name, check in optional.i
+         -tems() if name in event)                                       
+
+● Bash(cd "." &&
+      python - <<'EOF'
+      import re,io…)
+  ⎿  Updated src\gametrend\ingestion\config.py (+0 -1)
+      29  MOCK_IDS_PATH = "/_mock/ids"
+      30  
+      31  # Kafka topic per platform (architecture/contracts/kafka-topics
+          .md)
+      32 -TOPIC = {"roblox": "roblox.snapshots", "steam": "steam.players"
+         -}                                                              
+      32  
+      33  USER_AGENT = "GameTrendRadar-student-project/0.1 (ingestion)"
+      34  
+  ⎿  Updated src\gametrend\ingestion\runner.py (+3 -2)
+      20  from .state import MetaTracker, RepeatFilter
+      21  from .stats import Stats, format_counts
+      22  from .schedule import Round, spacing
+      23 -from .validate import after_mock_time, is_valid                
+      23 +from ..common.kafka_contract import TOPIC, is_valid            
+      24 +from .validate import after_mock_time                          
+      25  
+      26  log = logging.getLogger(__name__)
+      27  
+     ...
+      72          `mock_time`: events with a later `ts` are dropped and c
+          ounted (mock mode only, see `after_mock_time`).
+      73          """
+      74          platform = PLATFORM[feed]
+      74 -        topic = config.TOPIC[platform]                         
+      75 +        topic = TOPIC[platform]                                
+      76          self.stats.add(feed, "dropped", parsed.dropped)
+      77          sent = 0
+      78          for obs in parsed.observations:
+  ⎿  Updated tests\ingestion\test_events.py (+1 -1)
+      1  from gametrend.ingestion import events
+      2 -from gametrend.ingestion.validate import is_valid               
+      2 +from gametrend.common.kafka_contract import is_valid            
+      3  
+      4  from .conftest import load, mocked
+      5  
+
+● Update(src\gametrend\ingestion\config.py)
+  ⎿  Removed 2 lines
+      28  
+      29  MOCK_IDS_PATH = "/_mock/ids"
+      30  
+      31 -# Kafka topic per platform (architecture/contracts/kafka-topics
+         -.md)                                                           
+      32 -                                                               
+      31  USER_AGENT = "GameTrendRadar-student-project/0.1 (ingestion)"
+      32  
+      33  # -------------------------------------------------------------
+          ----- pacing
+
+● Bash(cd "." &&
+      python - <<'EOF'
+      p='tests/ingestion/test_validate_state_schedule.py';
+      s=open(p,encoding='u…)
+  ⎿  Created tests\common\test_kafka_contract.py (+43 -0)
+       1 +"""The Kafka event contract shared by ingestion and speed (arch
+         +itecture/contracts/kafka-topics.md)."""                        
+       2 +                                                               
+       3 +from gametrend.common.kafka_contract import PLATFORM_OF_TOPIC, 
+         +TOPIC, is_valid                                                
+       4 +                                                               
+       5 +TS = "2026-11-06T12:00:00.000Z"                                
+       6 +                                                               
+       7 +                                                               
+       8 +                                                               
+       9 +def test_valid_events_of_every_kind():                         
+      10 +    assert is_valid("roblox", {"kind": "game", "ts": TS, "id": 
+         +1, "playing": 0, "visits": 5, "favorites": 2,                  
+      11 +                               "updated": TS})                 
+      12 +    assert is_valid("roblox", {"kind": "votes", "ts": TS, "id":
+         + 1, "up": 1, "down": 0})                                       
+      13 +    assert is_valid("roblox", {"kind": "sort", "ts": TS, "id": 
+         +1, "country": "us", "sort": "top-trending",                    
+      14 +                               "rank": 1, "playing": 9})       
+      15 +    assert is_valid("roblox", {"kind": "meta", "ts": TS, "id": 
+         +1, "name": "A"})                                               
+      16 +    assert is_valid("steam", {"kind": "players", "ts": TS, "id"
+         +: 1, "players": 0})                                            
+      17 +    assert is_valid("steam", {"kind": "meta", "ts": TS, "id": 1
+         +, "name": "A", "genres": ["Action"],                           
+      18 +                              "released": "2025-02-26"})       
+      19 +                                                               
+      20 +                                                               
+      21 +def test_invalid_events():                                     
+      22 +    base = {"kind": "votes", "ts": TS, "id": 1, "up": 1, "down"
+         +: 0}                                                           
+      23 +    assert not is_valid("roblox", {**base, "down": None})      
+      24 +    assert not is_valid("roblox", {k: v for k, v in base.items(
+         +) if k != "down"})                                             
+      25 +    assert not is_valid("roblox", {**base, "up": "1"})         
+      26 +    assert not is_valid("roblox", {**base, "up": True})  # bool
+         + is not an integer here                                        
+      27 +    assert not is_valid("roblox", {**base, "extra": 1})  # only
+         + the contract's fields                                         
+      28 +    assert not is_valid("roblox", {**base, "ts": "2026-11-06 12
+         +:00"})                                                         
+      29 +    assert not is_valid("roblox", {**base, "id": "1"})         
+      30 +    assert not is_valid("steam", base)  # votes is not a Steam 
+         +kind                                                           
+      31 +    assert not is_valid("steam", {"kind": "meta", "ts": TS, "id
+         +": 1, "name": "A", "released": "Feb 2025"})                    
+      32 +    assert not is_valid("roblox", {"kind": "meta", "ts": TS, "i
+         +d": 1})  # name is required                                    
+      33 +                                                               
+      34 +                                                               
+      35 +def test_non_dict_is_invalid():                                
+      36 +    assert not is_valid("roblox", None)                        
+      37 +    assert not is_valid("roblox", [1, 2])                      
+      38 +    assert not is_valid("roblox", "game")                      
+      39 +                                                               
+      40 +                                                               
+     … 3 more lines (ctrl+o to expand)
+  ⎿  Updated tests\ingestion\test_validate_state_schedule.py (+0 -30)
+       1  from gametrend.ingestion.schedule import Round, keep_order, spa
+          cing
+       2  from gametrend.ingestion.state import MetaTracker, RepeatFilter
+       3 -from gametrend.ingestion.validate import is_valid              
+       3  
+       4  TS = "2026-11-06T12:00:00.000Z"
+       5  
+       6  
+       8 -# -------------------------------------------------------------
+         ------ validation                                               
+       9 -                                                               
+      10 -                                                               
+      11 -def test_valid_events_of_every_kind():                         
+      12 -    assert is_valid("roblox", {"kind": "game", "ts": TS, "id": 
+         -1, "playing": 0, "visits": 5, "favorites": 2,                  
+      13 -                               "updated": TS})                 
+      14 -    assert is_valid("roblox", {"kind": "votes", "ts": TS, "id":
+         - 1, "up": 1, "down": 0})                                       
+      15 -    assert is_valid("roblox", {"kind": "sort", "ts": TS, "id": 
+         -1, "country": "us", "sort": "top-trending",                    
+      16 -                               "rank": 1, "playing": 9})       
+      17 -    assert is_valid("roblox", {"kind": "meta", "ts": TS, "id": 
+         -1, "name": "A"})                                               
+      18 -    assert is_valid("steam", {"kind": "players", "ts": TS, "id"
+         -: 1, "players": 0})                                            
+      19 -    assert is_valid("steam", {"kind": "meta", "ts": TS, "id": 1
+         -, "name": "A", "genres": ["Action"],                           
+      20 -                              "released": "2025-02-26"})       
+      21 -                                                               
+      22 -                                                               
+      23 -def test_invalid_events():                                     
+      24 -    base = {"kind": "votes", "ts": TS, "id": 1, "up": 1, "down"
+         -: 0}                                                           
+      25 -    assert not is_valid("roblox", {**base, "down": None})      
+      26 -    assert not is_valid("roblox", {k: v for k, v in base.items(
+         -) if k != "down"})                                             
+      27 -    assert not is_valid("roblox", {**base, "up": "1"})         
+      28 -    assert not is_valid("roblox", {**base, "up": True})  # bool
+         - is not an integer here                                        
+      29 -    assert not is_valid("roblox", {**base, "extra": 1})  # only
+         - the contract's fields                                         
+      30 -    assert not is_valid("roblox", {**base, "ts": "2026-11-06 12
+         -:00"})                                                         
+      31 -    assert not is_valid("roblox", {**base, "id": "1"})         
+      32 -    assert not is_valid("steam", base)  # votes is not a Steam 
+         -kind                                                           
+      33 -    assert not is_valid("steam", {"kind": "meta", "ts": TS, "id
+         -": 1, "name": "A", "released": "Feb 2025"})                    
+      34 -    assert not is_valid("roblox", {"kind": "meta", "ts": TS, "i
+         -d": 1})  # name is required                                    
+      35 -                                                               
+      36 -                                                               
+       7  # -------------------------------------------------------------
+          ----- repeats and metadata
+       8  
+       9  
+
+● Bash(cd "." &&
+      python - <<'EOF'
+      p='tests/common/test_kafka_contract.py';
+      s=open(p,encoding='utf-8').read(…)
+  ⎿  Deleted src\gametrend\speed\.gitkeep (+0 -0)
+  ⎿  Deleted tests\speed\.gitkeep (+0 -0)
+  ⎿  Updated tests\common\test_kafka_contract.py (+0 -1)
+       5  TS = "2026-11-06T12:00:00.000Z"
+       6  
+       7  
+       8 -                                                               
+       8  def test_valid_events_of_every_kind():
+       9      assert is_valid("roblox", {"kind": "game", "ts": TS, "id": 
+          1, "playing": 0, "visits": 5, "favorites": 2,
+      10                                 "updated": TS})
+
+● Teraz moduły speeda: config, parse, windows.
+● Write(src\gametrend\speed\__init__.py)
+  ⎿  Wrote 1 line to src\gametrend\speed\__init__.py
+      1 """Speed layer: Kafka events -> 5-minute `game_metrics` and `game
+        s` in MongoDB. Design: architecture/speed/README.md."""
+
+● Write(src\gametrend\speed\config.py)
+  ⎿  Wrote 38 lines to src\gametrend\speed\config.py
+       1 """Settings of the speed job, read from the environment (set in
+         docker-compose.yml)."""
+       2
+       3 import os
+       4 from dataclasses import dataclass
+       5
+       6 DATABASE = "gametrend"
+       7 DEFAULT_MAX_OFFSETS_PER_TRIGGER = 50_000  # bounds the micro-bat
+         ch collected on the driver (architecture/speed/README.md)
+       8
+     … +30 lines (ctrl+o to expand)
+
+● Write(src\gametrend\speed\parse.py)
+  ⎿  Wrote 129 lines to src\gametrend\speed\parse.py
+       1 """Kafka records -> typed events. Validation is the shared contr
+         act check (gametrend.common.kafka_contract).
+       2
+       3 `sort` events are valid but not used by speed (architecture/spee
+         d/README.md, Event roles): counted and dropped.
+       4 Invalid records are counted and dropped; they never stop the str
+         eam.
+       5 """
+       6
+       7 import json
+     … +122 lines (ctrl+o to expand)
+
+● Write(src\gametrend\speed\windows.py)
+  ⎿  Wrote 67 lines to src\gametrend\speed\windows.py
+       1 """Which `game_metrics` history speed reads per micro-batch (arc
+         hitecture/speed/README.md, Scoring).
+       2
+       3 Ranges are computed per game, then merged (all closed, touching
+         ranges merged) into one query per platform.
+       4 Reading a bit too much is harmless: the exact choice (predecesso
+         r `ts < first ts`, growth +-15 min) is made
+       5 by the pure functions afterwards.
+       6 """
+       7
+     … +60 lines (ctrl+o to expand)
+
+● Dalej scoring (redukcja kubełków, łańcuch new_visits, growth) i budowa
+  zapisów.
+
+● Write(src\gametrend\speed\scoring.py)
+  ⎿  Wrote 130 lines to src\gametrend\speed\scoring.py
+       1 """Per micro-batch reduction and scoring (architecture/speed/REA
+         DME.md, Buckets and Scoring).
+       2
+       3 Pure functions: events of one micro-batch plus the history read
+         from MongoDB in, updates out.
+       4 Metric semantics come from gametrend.common.metrics, so speed an
+         d batch compute them identically.
+       5 """
+       6
+       7 import json
+     … +123 lines (ctrl+o to expand)
+
+● Write(src\gametrend\speed\writes.py)
+  ⎿  Wrote 91 lines to src\gametrend\speed\writes.py
+       1 """MongoDB write operations of speed (architecture/speed/README.
+         md, Conditional upsert pattern).
+       2
+       3 Each event kind owns a group of fields. One guarded `UpdateOne`
+         per group, game and bucket: the fields the
+       4 observation has are `$set`, the group's other fields are `$unset
+         `, so a newer observation never keeps
+       5 derived values of an older one. The guard (`observed_at`, `votes
+         _observed_at`, `games.observed_at`) rejects
+       6 older observations; the rejected upsert then fails with E11000,
+     … +86 lines (~4 KB) (ctrl+o to expand)
+
+● Bash(cd "." &&
+      python - <<'EOF'
+      p='src/gametrend/speed/writes.py'; s=open(p,encoding='utf-8').read()…)
+  ⎿  Updated src\gametrend\speed\scoring.py (+2 -2)
+       9  from dataclasses import dataclass, field
+      10  from datetime import datetime, timezone
+      11  
+      12 -from ..common.metrics import Observation, growths, last_with_vi
+         -sits, latest_per_bucket, visit_deltas                          
+      12 +from ..common.metrics import Observation, bucket_start, growths
+         +, last_with_visits, latest_per_bucket, visit_deltas            
+      13  from .parse import MetaEvent, PlayerEvent, VotesEvent
+      14  
+      15  GameKey = tuple[str, int]
+     ...
+      74      """One votes event per game and bucket: the latest observed
+          _at; a tie goes to higher up, then down."""
+      75      best: dict[tuple, VotesEvent] = {}
+      76      for e in events:
+      77 -        key = (e.platform, e.id, Observation(e.observed_at).buc
+         -ket)                                                           
+      77 +        key = (e.platform, e.id, bucket_start(e.observed_at))  
+      78          cur = best.get(key)
+      79          if cur is None or (e.observed_at, e.up, e.down) > (cur.
+          observed_at, cur.up, cur.down):
+      80              best[key] = e
+  ⎿  Updated src\gametrend\speed\writes.py (+1 -2)
+       9  from bson.int64 import Int64
+      10  from pymongo import UpdateOne
+      11  
+      12 +from ..common.metrics import bucket_start                      
+      13  from .parse import MetaEvent, VotesEvent
+      14  from .scoring import PlayerUpdate
+      15  
+     ...
+      66  
+      67  
+      68  def votes_op(e: VotesEvent) -> UpdateOne:
+      68 -    from ..common.metrics import bucket_start                  
+      69 -                                                               
+      69      return guarded_upsert(_metrics_key(e.platform, e.id, bucket
+          _start(e.observed_at)), "votes_observed_at",
+      70                            e.observed_at, {"up": e.up, "down": e
+          .down}, VOTES_FIELDS)
+      71  
+
+● Teraz orkiestracja mikrobatcha (z wstrzykiwanym store, testowalna bez Mongo) i
+  cienka warstwa Sparka.
+
+● Write(src\gametrend\speed\microbatch.py)
+  ⎿  Wrote 83 lines to src\gametrend\speed\microbatch.py
+      1 """One micro-batch: Kafka records -> history read -> scoring -> g
+        uarded writes, plus its log line.
+      2
+      3 MongoDB is reached only through `store` (read_history, write), so
+         this runs in tests without MongoDB or Spark.
+      4 The timer only measures durations for the log; no processing logi
+        c depends on it.
+      5 """
+      6
+      7 import time
+     … +76 lines (ctrl+o to expand)
+
+● Write(src\gametrend\speed\job.py)
+  ⎿  Wrote 89 lines to src\gametrend\speed\job.py
+       1 """The speed streaming job: Kafka (both topics, one query, one c
+         heckpoint) -> foreachBatch -> MongoDB.
+       2
+       3 Thin I/O layer; the logic is in parse, windows, scoring, writes
+         and microbatch.
+       4 Design: architecture/speed/README.md. Failure policy: any error
+         other than a rejected (older) observation
+       5 raises, the query stops, the container restarts (docker-compose.
+         yml) and Spark repeats the micro-batch
+       6 from the checkpoint; the guarded upserts make that repeat safe.
+     … +83 lines (ctrl+o to expand)
+
+● Write(src\gametrend\speed\__main__.py)
+  ⎿  Wrote 5 lines to src\gametrend\speed\__main__.py
+      1 import sys
+      2
+      3 from .job import main
+      4
+      5 sys.exit(main())
+
+● Update(docker-compose.yml)
+  ⎿  Added 3 lines
+      119    speed:
+      120      <<: *spark
+      121      command: ["python", "-m", "gametrend.speed"]
+      122 +    # The one service with a restart policy (infra/README.md):
+          + speed fails fast on a MongoDB error and                      
+      123 +    # resumes from its checkpoint after the restart; 5 failure
+          +s in a row mean a real bug, not a hiccup.                     
+      124 +    restart: on-failure:5                                     
+      125      environment:
+      126        <<: *spark-env
+      127        SPARK_DRIVER_MEMORY: 1g
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Update(src\gametrend\ingestion\events.py)
+  ⎿  Added 1 line, removed 1 line
+      1  """Pure parsing: API response body -> observations with candidat
+         e events.
+      2  
+      3  Field mapping: architecture/ingestion/README.md (API sources and
+          cadence); event format:
+      4 -architecture/contracts/kafka-topics.md. Events are not validated
+        - here (see validate.py); a missing value is                     
+      4 +architecture/contracts/kafka-topics.md. Events are not validated
+        + here (see gametrend.common.kafka_contract); a missing value is 
+      5  an absent field, never 0 or "" (contracts/conventions.md).
+      6  
+      7  `request_ts` is the event time on the real APIs (request time fr
+         om the injected clock). In mock mode it is
+
+● Teraz testy speeda.
+
+● Write(tests\speed\__init__.py)
+  ⎿  Wrote 1 line to tests\speed\__init__.py
+      1 (No content)
+
+● Write(tests\speed\helpers.py)
+  ⎿  Wrote 68 lines to tests\speed\helpers.py
+       1 import json
+       2 from datetime import datetime, timezone
+       3
+       4 from gametrend.speed.parse import PlayerEvent
+       5
+       6 RT = "roblox.snapshots"
+       7 ST = "steam.players"
+       8
+       9
+      10 def t(hhmmss: str, day: int = 6) -> datetime:
+     … +58 lines (ctrl+o to expand)
+
+● Write(tests\speed\test_parse.py)
+  ⎿  Wrote 82 lines to tests\speed\test_parse.py
+       1 import json
+       2 from datetime import datetime, timezone
+       3
+       4 from gametrend.ingestion import events as ingestion_events
+       5 from gametrend.speed.parse import MetaEvent, PlayerEvent, VotesE
+         vent, parse_record, parse_records
+       6
+       7 from ..ingestion.conftest import load
+       8 from .helpers import RT, ST, game_json, steam_json, t, votes_jso
+         n
+     … +74 lines (ctrl+o to expand)
+
+● Write(tests\speed\test_windows.py)
+  ⎿  Wrote 82 lines to tests\speed\test_windows.py
+      1 from datetime import timedelta
+      2
+      3 import pytest
+      4 from bson.int64 import Int64
+      5
+      6 from gametrend.common.metrics import Observation
+      7 from gametrend.speed.windows import game_ranges, growth_range, hi
+        story_filter, merge_ranges, predecessor_range
+      8
+      9 from .helpers import t
+     … +73 lines (ctrl+o to expand)
+
+● Bash(cd "." &&
+      python - <<'EOF'
+      p='tests/speed/test_windows.py'; s=open(p,encoding='utf-8').read()…)
+  ⎿  Updated tests\speed\test_windows.py (+5 -7)
+      3  import pytest
+      4  from bson.int64 import Int64
+      5  
+      6 -from gametrend.common.metrics import Observation                
+      6 +from gametrend.common.metrics import Observation, bucket_start  
+      7  from gametrend.speed.windows import game_ranges, growth_range, h
+         istory_filter, merge_ranges, predecessor_range
+      8  
+      9  from .helpers import t
+     ...
+      24      assert growth_range(first, last, 24 * H) == (t("11:43", day
+          =5), t("12:42", day=5))
+      25  
+      26  
+      27 -def test_reference_at_the_tolerance_edge_lies_in_the_range():  
+      27 +def test_references_at_both_tolerance_edges_lie_in_the_range():
+      28      first = last = Observation(t("12:04:59"), players=1)
+      29      start, end = growth_range(first, last, H)
+      30 -    earliest_ref = t("10:49:59")  # observed_at - 1 h - 15 min 
+      31 -    assert start <= earliest_ref - (earliest_ref - t("10:45")) 
+         -<= end  # its bucket ts 10:45                                  
+      32 -    latest_ref = t("11:19:59")                                 
+      33 -    assert start <= latest_ref <= end                          
+      30 +    for ref_observed_at in (t("10:49:59"), t("11:19:59")):  # o
+         +bserved_at - 1 h -+ 15 min                                     
+      31 +        assert start <= bucket_start(ref_observed_at) <= end   
+      32  
+      33  
+      34  def test_game_ranges_steam_has_no_predecessor():
+     ...
+      48      merged = merge_ranges(ranges)
+      49      # 1 h range and predecessor range overlap -> 3 ranges (24 h
+          , 3 h, 1 h + predecessor)
+      50      assert len(merged) == 3
+      53 -    assert merged[-1] == (t("10:55"), t("12:03"))              
+      51 +    assert merged[-1] == (t("10:40"), t("12:00"))              
+      52  
+      53  
+      54  def test_merge_one_late_event_adds_a_narrow_range_only():
+
+● Write(tests\speed\test_scoring.py)
+  ⎿  Wrote 136 lines to tests\speed\test_scoring.py
+       1 from datetime import timezone
+       2
+       3 import pytest
+       4
+       5 from gametrend.common.metrics import Observation
+       6 from gametrend.speed.parse import MetaEvent, VotesEvent
+       7 from gametrend.speed.scoring import (doc_to_observation, history
+         _by_game, reduce_metas, reduce_players,
+       8                                      reduce_votes, score_game, s
+         core_players)
+     … +128 lines (ctrl+o to expand)
+● Write(tests\speed\test_writes.py)
+  ⎿  Wrote 81 lines to tests\speed\test_writes.py
+       1 import pytest
+       2 from bson.int64 import Int64
+       3 from pymongo import UpdateOne
+       4
+       5 from gametrend.speed.parse import MetaEvent, VotesEvent
+       6 from gametrend.speed.scoring import PlayerUpdate
+       7 from gametrend.speed.writes import (META_FIELDS, VOTES_FIELDS, W
+         riteFailed, guarded_upsert, meta_op, player_op,
+       8                                     summarize, votes_op)
+       9
+     … +72 lines (ctrl+o to expand)
+
+● Write(tests\speed\test_microbatch.py)
+  ⎿  Wrote 68 lines to tests\speed\test_microbatch.py
+       1 import itertools
+       2
+       3 from gametrend.speed.microbatch import format_report, history_fi
+         lters, process_batch
+       4 from gametrend.speed.scoring import reduce_players
+       5 from gametrend.speed.writes import GAME_METRICS, GAMES
+       6
+       7 from .helpers import RT, ST, FakeStore, doc, game_json, pe, stea
+         m_json, t, votes_json
+       8
+     … +60 lines (ctrl+o to expand)
+
+● Write(tests\speed\test_config_job.py)
+  ⎿  Wrote 81 lines to tests\speed\test_config_job.py
+       1 import pytest
+       2
+       3 from gametrend.speed.config import DEFAULT_MAX_OFFSETS_PER_TRIGG
+         ER, settings_from_env
+       4 from gametrend.speed.job import MongoStore, make_handler
+       5 from gametrend.speed.writes import WriteFailed
+       6
+       7 ENV = {"KAFKA_BOOTSTRAP": "kafka:9092", "MONGO_URI": "mongodb://
+         m", "SPEED_CHECKPOINT_DIR": "/cp"}
+       8
+     … +73 lines (ctrl+o to expand)
+
+● Write(tests\speed\test_job_spark.py)
+  ⎿  Wrote 36 lines to tests\speed\test_job_spark.py
+       1 """The foreachBatch wiring on a real (local) Spark DataFrame. Ru
+         ns in the Spark image: pytest -m spark."""
+       2
+       3 import pytest
+       4
+       5 from gametrend.speed.job import make_handler
+       6 from gametrend.speed.writes import GAME_METRICS
+       7
+       8 from .helpers import RT, ST, FakeStore, game_json, steam_json, t
+       9
+     … +27 lines (ctrl+o to expand)
+
+● Kod i testy gotowe. Odpalam testy bez Sparka, żeby oddać Ci działający kod
+  (docker i compose zostawiam Tobie).
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Update(tests\speed\test_scoring.py)
+  ⎿  Added 1 line, removed 1 line
+       96      history = [Observation(t("12:01"), 100, 50)]
+       97      updates = score_game(chosen, history)
+       98      assert updates[0].growths == {"growth_1h": 50.0}
+       99 -    assert updates[1].growths == {"growth_1h": 200.0}  # refer
+          -ence 12:01 is 65 min away -> still within 15 min              
+       99 +    assert updates[1].growths == {"growth_1h": 200.0}  # refer
+          +ence 12:01 is 5 min from the 12:06 target                     
+      100  
+      101  
+      102  def test_newer_version_of_a_bucket_in_the_batch_wins_over_mong
+           o():
+
+● Testy przechodzą. Ustawiam jeszcze status speeda na in-progress, na co
+  AGENTS.md pozwala na starcie pracy. Resztę docs zaktualizuję po Twojej
+  weryfikacji.
+
+● Update(architecture\speed\README.md)
+  ⎿  Added 4 lines, removed 3 lines
+      12  
+      13  | module | status | notes |
+      14  |---|---|---|
+      15 -| streaming job (Kafka -> `game_metrics`, `games`) | planned | 
+         -|                                                              
+      16 -| conditional upsert writer | planned | |                      
+      17 -| live scoring (growth, trend score, projection) | planned | | 
+      15 +| streaming job (Kafka -> `game_metrics`, `games`) | in-progres
+         +s | |                                                          
+      16 +| conditional upsert writer | in-progress | |                  
+      17 +| live scoring: growth, `new_visits` | in-progress | |         
+      18 +| live scoring: trend score, projection | planned | blocked: no
+         + [ml](../ml/README.md) models yet; the fields stay absent |    
+      19  
+      20  ## Inputs
+      21  
+
+● Update(architecture\README.md)
+  ⎿  Added 1 line, removed 1 line
+      55  | [contracts/mongodb-collections.md](contracts/mongodb-collecti
+          ons.md) | MongoDB collections, keys, field semantics, metric de
+          finitions, writers, readers, retention | agreed |
+      56  | **Areas** (each also owns its per-module status, design rules
+          , code map and test coverage) | | |
+      57  | [ingestion/README.md](ingestion/README.md) | Roblox and Steam
+           producers | planned |
+      58 -| [speed/README.md](speed/README.md) | streaming metrics into M
+         -ongoDB | planned |                                             
+      58 +| [speed/README.md](speed/README.md) | streaming metrics into M
+         +ongoDB | in-progress |                                         
+      59  | [batch/README.md](batch/README.md) | Parquet sink, hourly agg
+          regates, retention, tracked set | planned |
+      60  | [matching/README.md](matching/README.md) | daily Steam -> Rob
+          lox clone matching | planned |
+      61  | [ml/README.md](ml/README.md) | expected-players and +3 h proj
+          ection models | planned |
+
+● Speed layer jest zaimplementowany. Wszystkie testy bez Sparka przechodzą
+  (262). Testu sparkowego nie odpaliłem, bo na hoście nie ma Javy. Na Dockerze
+  też nic nie było uruchamiane, więc odpalenie w kontenerze i działanie na żywym
+  Mongo czekają na Ciebie.
+
+  Wszystkie zmiany są niezacommitowane, nadal na feat/ingestion.
+
+  Co powstało
+
+  plik: common/kafka_contract.py (src/gametrend/common/kafka_contract.py)
+  co robi: walidator kontraktu przeniesiony z ingestion, plus mapa topik <->
+    platforma
+  ────────────────────────────────────────
+  plik: speed/parse.py (src/gametrend/speed/parse.py)
+  co robi: zamienia rekordy Kafki na typowane eventy, liczy niepoprawne, odrzuca
+
+    sort
+  ────────────────────────────────────────
+  plik: speed/windows.py (src/gametrend/speed/windows.py)
+  co robi: zakresy historii per gra, scalanie przedziałów, filtr zapytania do
+    Mongo
+  ────────────────────────────────────────
+  plik: speed/scoring.py (src/gametrend/speed/scoring.py)
+  co robi: jeden wynik na kubełek, łańcuch new_visits, growth (na funkcjach z
+    common)
+  ────────────────────────────────────────
+  plik: speed/writes.py (src/gametrend/speed/writes.py)
+  co robi: warunkowe UpdateOne z $set/$unset w grupie pól, typy Int64, summarize
+
+    (E11000 liczone, inne błędy wywalają)
+  ────────────────────────────────────────
+  plik: speed/microbatch.py (src/gametrend/speed/microbatch.py)
+  co robi: jeden mikrobatch od początku do końca, z wstrzykiwanym store, plus
+    linia logu
+  ────────────────────────────────────────
+  plik: speed/job.py (src/gametrend/speed/job.py)
+  co robi: cienka warstwa Sparka i pymongo (tz_aware=True)
+
+  Zmiany poza speedem:
+  - ingestion: validate.py ma już tylko after_mock_time, a TOPIC zniknął z
+    config.py. Testy is_valid przeniosłem do
+    tests/common/test_kafka_contract.py.
+  - compose: speed ma restart: on-failure:5.
+  - status w docs: speed oznaczony jako in-progress w swoim README i w indeksie,
+    a moduł „live scoring” rozbity na dwa wiersze.
+
+  Jest też test kontraktu między producentem a konsumentem: eventy, które
+  ingestion buduje z nagranych payloadów, speed parsuje bez ani jednego invalid.
+
+  Tie-breaki, które dobrałem sam (wymieniłem je w podsumowaniu przed
+  implementacją):
+  - dla votes z identycznym ts wygrywa wyższe up, potem wyższe down;
+  - dla meta z identycznym ts wygrywa event większy w porównaniu serializowanego
+    JSON-a;
+  - dla eventów game identycznych w (observed_at, players, visits) decyduje
+    wyższe favorites, potem późniejsze updated.
+
+  Komendy do weryfikacji
+
+  git switch -c speed/streaming-job                    # zmiany przejdą na nowy
+  branch
+  uv run pytest -m "not spark"
+  docker compose run --rm --no-deps speed pytest -m spark
+  docker compose up -d                                 # Kafka + Mongo;
+  ingestion na mocku jak zwykle
+  docker compose --profile spark up -d speed
+  docker compose logs -f speed                         # linie "batch N: events
+  ... read/compute/write/total ms"
+  docker compose exec mongodb mongosh gametrend --quiet --eval
+  'db.game_metrics.find({platform:"roblox",
+  players:{$exists:true}}).sort({ts:-1}).limit(3).toArray()'
+  docker compose exec mongodb mongosh gametrend --quiet --eval
+  'db.game_metrics.countDocuments({visits:{$type:"int"}})'   # ma być 0
+  (wszystko Long)
+
+  Obraz nie wymaga przebudowy, bo uv.lock się nie zmienił. Na co patrzeć:
+  - czy mikrobatch po 50k eventów mieści się w kilkunastu sekundach;
+  - czy growth_* i new_visits pojawiają się po godzinie danych;
+  - czy restart kontenera (docker compose restart mongodb w trakcie) kończy się
+    wznowieniem z checkpointu.
+
+  Do zaktualizowania w docs, gdy potwierdzisz, że działa
+
+  - speed/README.md (architecture/speed/README.md):
+    - grupy pól i $set/$unset, jeden UpdateOne na grupę;
+    - walidator z common;
+    - scalanie przedziałów zamiast „the exact filter is in common”;
+    - rozmiar mikrobatcha (~3M/dobę, 50k ≈ 24 min) i linia logu;
+    - Recovery (earliest, failOnDataLoss=false, rejected po restarcie to norma);
+    - tie-breaki;
+    - code map, Tests;
+    - open question dla D: fallback rankingu Robloxa na growth_1h.
+  - common/README.md (architecture/common/README.md): Purpose, code map i Tests
+    dla kafka_contract.
+  - ingestion/README.md (architecture/ingestion/README.md): code map (walidacja
+    jest teraz w common).
+  - infra/README.md (architecture/infra/README.md):
+    - wyjątek od zasady „bez restart policy”;
+    - szacunek wolumenu (~3M/dobę) w Disk sizing.
+  - RUNNING.md (architecture/RUNNING.md): uruchomienie speeda, wiersz speed w
+    tabeli, test sparkowy speeda.
+
+  Daj znać, jak przejdzie u Ciebie. Wtedy zaktualizuję te dokumenty.
+
+> <ide_opened_file>The user opened the file
+  priv\chat_expor
+  ts\2026-11-14-173050-pastedcontent-id61e9.txt in the IDE. This may or may not
+  be related to the current task.</ide_opened_file>
+
+> zweryfikowane, wyglada okej -- zaktualizuj dokumentację
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Aktualizuję docs speeda.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Write(architecture\speed\README.md)
+  ⎿  Added 63 lines, removed 20 lines
+      2  
+      3  ## Purpose
+      4  
+      5 -Consume Kafka events with Spark Structured Streaming and keep 5-
+        -minute game metrics and game metadata in MongoDB up to date, inc
+        -luding growth, trend score and the +3 h projection. Not responsi
+        -ble for training models ([ml](../ml/README.md)) or for long-term
+        - history ([batch](../batch/README.md)).                         
+      5 +Consume Kafka events with Spark Structured Streaming and keep 5-
+        +minute game metrics and game metadata in MongoDB up to date, inc
+        +luding growth and `new_visits`; trend score and the +3 h project
+        +ion are planned (see Status). Not responsible for training model
+        +s ([ml](../ml/README.md)) or for long-term history ([batch](../b
+        +atch/README.md)).                                               
+      6  
+      7  ## Owner
+      8  
+     ...
+      12  
+      13  | module | status | notes |
+      14  |---|---|---|
+      15 -| streaming job (Kafka -> `game_metrics`, `games`) | in-progres
+         -s | |                                                          
+      16 -| conditional upsert writer | in-progress | |                  
+      17 -| live scoring: growth, `new_visits` | in-progress | |         
+      18 -| live scoring: trend score, projection | planned | blocked: no
+         - [ml](../ml/README.md) models yet; the fields stay absent |    
+      15 +| streaming job (Kafka -> `game_metrics`, `games`) | in-progres
+         +s | verified on the mock |                                     
+      16 +| conditional upsert writer | in-progress | verified on the moc
+         +k |                                                            
+      17 +| live scoring: growth, `new_visits` | in-progress | verified o
+         +n the mock |                                                   
+      18 +| live scoring: trend score, projection | planned | blocked: no
+         + [ml](../ml/README.md) models yet; `trend_score` and `projectio
+         +n_3h` stay absent and `model_coeffs` is not read |             
+      19  
+      20  ## Inputs
+      21  
+      22  - [`roblox.snapshots`, `steam.players`](../contracts/kafka-topi
+          cs.md) - all event kinds.
+      23 -- [`model_coeffs`](../contracts/mongodb-collections.md#model_co
+         -effs) - latest document per model and platform, read at the sta
+         -rt of each micro-batch.                                        
+      24 -- [`game_metrics`](../contracts/mongodb-collections.md#game_met
+         -rics) - history needed for growth and projection features.     
+      23 +- [`game_metrics`](../contracts/mongodb-collections.md#game_met
+         +rics) - history needed for growth and `new_visits` (and later p
+         +rojection features).                                           
+      24 +- [`model_coeffs`](../contracts/mongodb-collections.md#model_co
+         +effs) - planned with trend score and projection: latest documen
+         +t per model and platform, read at the start of each micro-batch
+         +.                                                              
+      25  
+      26  ## Outputs
+      27  
+     ...
+      34  
+      35  - `game` events supply the player history (`players` <- `playin
+          g`, `visits`, `favorites`, `updated`).
+      36  - `votes` events only enrich the same time bucket (`up`, `down`
+          ).
+      37 -- `sort` events are archived for the daily tracked-set rebuild 
+         -and never write player counts.                                 
+      37 +- `sort` events are archived for the daily tracked-set rebuild 
+         +and never write player counts; speed counts and drops them.    
+      38  - `meta` events upsert `games`.
+      39  - Steam `players` events write `players`.
+      40  
+      41 +### Reading Kafka                                              
+      42 +                                                               
+      43 +- One streaming query subscribes to both topics, with one check
+         +point (`SPEED_CHECKPOINT_DIR`, see [infra](../infra/README.md#v
+         +olumes)). Spark only reads `topic` and `value` (as a string); e
+         +verything else happens in plain Python inside `foreachBatch`, o
+         +n the micro-batch collected to the driver.                     
+      44 +- Records are validated with the same contract check the produc
+         +ers use ([common](../common/README.md)); the platform comes fro
+         +m the topic. An invalid record is counted and dropped and never
+         + stops the stream.                                             
+      45 +- `startingOffsets=earliest`: a start without a checkpoint proc
+         +esses everything still in Kafka, so `growth_24h` has references
+         + at once.                                                      
+      46 +- `maxOffsetsPerTrigger` (`SPEED_MAX_OFFSETS_PER_TRIGGER`, defa
+         +ult 50 000, counted over all partitions of both topics) bounds 
+         +the micro-batch collected on the driver. At the [event volume](
+         +../infra/README.md#disk-sizing) that is about 24 minutes of dat
+         +a; it takes about 100 MB in Python (plus about 25 MB in the JVM
+         + and about 25 MB of history), well within the speed container's
+         + memory.                                                       
+      47 +                                                               
+      48  ### Buckets and deduplication
+      49  
+      50  - One `game_metrics` document per `(platform, id)` and 5-minute
+           bucket (see [`ts`](../contracts/mongodb-collections.md#game_me
+          trics)).
+      51  - Within a bucket, the latest event of each kind wins by its or
+          iginal observation timestamp. Older observations are rejected e
+          ven if they arrive later.
+      52  - `observed_at` guards player data, `votes_observed_at` guards 
+          vote data, `games.observed_at` guards metadata. The same rule a
+          pplies to Steam.
+      46 -- A write sets only the fields of its event kind. A `votes` eve
+         -nt that arrives before the `game` event of its bucket creates t
+         -he document without `players`; the later `game` event fills it.
+      53 +- Before writing, a micro-batch is reduced to at most one event
+         + per kind, game and bucket (`games`: per game), so `bulk_write(
+         +ordered=False)`, whose order is not defined, never holds two co
+         +mpeting writes. Player events follow the common `latest_per_buc
+         +ket` rule. Ties that rule leaves open never depend on arrival o
+         +rder: player events with equal `observed_at`, `players` and `vi
+         +sits` go to higher `favorites`, then later `updated`; `votes` w
+         +ith equal `observed_at` go to higher `up`, then higher `down`; 
+         +`meta` with equal `observed_at` go to the larger serialized con
+         +tent.                                                          
+      54 +- Each kind owns a group of fields and writes the whole group: 
+         +the fields the observation has are `$set`, the group's other fi
+         +elds are `$unset`. A newer observation therefore never keeps a 
+         +derived value (`new_visits`, `growth_*`) or optional metadata o
+         +f an older one. Speed only unsets fields it writes itself, so t
+         +his does not conflict with [conventions § Keys and writes](../c
+         +ontracts/conventions.md#keys-and-writes).                      
+      55  
+      56 +| kind | collection | guard | field group |                    
+      57 +|---|---|---|---|                                              
+      58 +| Roblox `game` | `game_metrics` | `observed_at` | `players`, `
+         +visits`, `favorites`, `updated`, `new_visits`, `growth_1h`, `gr
+         +owth_3h`, `growth_24h` |                                       
+      59 +| Roblox `votes` | `game_metrics` | `votes_observed_at` | `up`,
+         + `down` |                                                      
+      60 +| Steam `players` | `game_metrics` | `observed_at` | `players`,
+         + `growth_1h`, `growth_3h`, `growth_24h` |                      
+      61 +| Roblox `meta` | `games` | `observed_at` | `name`, `genre_l1`,
+         + `genre_l2`, `description`, `created` |                        
+      62 +| Steam `meta` | `games` | `observed_at` | `name`, `genres`, `d
+         +escription` (from `short_description`), `released` |           
+      63 +                                                               
+      64 +- A `votes` event that arrives before the `game` event of its b
+         +ucket creates the document without `players`; the later `game` 
+         +event fills it.                                                
+      65 +- `id`, `visits`, `favorites`, `up` and `down` are written as B
+         +SON `Long` (`Int64`) even when the value fits 32 bits, as the [
+         +contract](../contracts/mongodb-collections.md) requires; timest
+         +amps as BSON `Date`.                                           
+      66 +                                                               
+      67  ### Conditional upsert pattern
+      68  
+      69  Writes go through `foreachBatch` with `pymongo` `bulk_write(...
+          , ordered=False)`; the Spark connector's plain upsert cannot ex
+          press the timestamp guard.
+     ...
+       72  UpdateOne(
+       73      {"platform": p, "id": i, "ts": bucket,
+       74       "observed_at": {"$not": {"$gte": obs_ts}}},   # matches m
+           issing, null or older
+       56 -    {"$set": {"observed_at": obs_ts, "players": ..., "visits":
+          - ..., "favorites": ...}},                                     
+       75 +    {"$set": {"observed_at": obs_ts, <present fields of the gr
+          +oup>},                                                        
+       76 +     "$unset": {<absent fields of the group>: ""}},           
+       77      upsert=True)
+       78  ```
+       79  
+       60 -If a newer observation already exists, the filter does not mat
+          -ch, the upsert tries to insert a duplicate key and fails with 
+          -`E11000`. This is the expected "older observation rejected" ou
+          -tcome: count it, do not retry it.                             
+       80 +If a newer observation already exists, the filter does not mat
+          +ch, the upsert tries to insert a duplicate key and fails with 
+          +`E11000`. This is the expected "older observation rejected" ou
+          +tcome: count it, do not retry it. Any other write error fails 
+          +the micro-batch (see [Recovery](#recovery)).                  
+       81  
+       82  ### Scoring
+       83  
+       84  - Growth and `new_visits` follow the [metric definitions](../c
+           ontracts/mongodb-collections.md#metric-definitions), using the
+            shared code from [common](../common/README.md#how-speed-and-b
+           atch-call-the-metric-functions).
+       85  - One micro-batch can hold many buckets of one game (dozens in
+            an accelerated replay). Speed reduces them with `latest_per_b
+           ucket` and computes them as one chain: the first bucket agains
+           t MongoDB, every next one against the previous bucket of the m
+           icro-batch. Never each bucket separately against MongoDB.
+       66 -- History is read from `game_metrics` once per micro-batch, fo
+          -r the games in it, by `ts` (the index), with projection `{plat
+          -form, id, ts, observed_at, players, visits}`:                 
+       67 -  - predecessor for `new_visits`: the latest document with `vi
+          -sits` and `ts` in `[first ts - 1 h - 5 min, first ts)` (strict
+          -ly before the first bucket of the micro-batch);               
+       68 -  - growth references: `ts` in `[first observed_at - h - 20 mi
+          -n, last observed_at - h + 15 min]` for h = 1 h, 3 h, 24 h, in 
+          -one `$or` query. The extra 5 minutes cover `observed_at` lying
+          - up to 5 minutes after `ts`; the exact filter is in common.   
+       86 +- History is read from `game_metrics` once per micro-batch and
+          + platform, by `ts` (the index), with projection `{platform, id
+          +, ts, observed_at, players, visits}`. Ranges per game:        
+       87 +  - predecessor for `new_visits` (Roblox only): `ts` in `[firs
+          +t ts - 1 h - 5 min, first ts]`; the predecessor itself is chos
+          +en in Python as the latest document with `visits` and `ts` str
+          +ictly before the first bucket;                                
+       88 +  - growth references: `ts` in `[first observed_at - h - 20 mi
+          +n, last observed_at - h + 15 min]` for h = 1 h, 3 h, 24 h. The
+          + extra 5 minutes cover `observed_at` lying up to 5 minutes aft
+          +er `ts`.                                                      
+       89 +- The ranges of all games are merged (closed ranges; overlappi
+          +ng and touching ones become one) into one query `{platform, id
+          +: {$in: games}, $or: [merged ts ranges]}`. In normal operation
+          + that is a few ranges; one late event of one game adds only it
+          +s own narrow ranges instead of stretching one min..max window 
+          +over every game. Every range is read for every game of the que
+          +ry, which reads somewhat more than needed; the exact choice is
+          + made by the pure functions.                                  
+       90  - MongoDB history is merged with the micro-batch buckets throu
+           gh `latest_per_bucket` before `growths`, so a newer version of
+            a bucket wins.
+       70 -- Trend score (Roblox) uses the latest `expected_players` coef
+          -ficients and the [cold start rule](../ml/README.md#expected-pl
+          -ayers-model-roblox-only) of that model.                       
+       71 -- `projection_3h` uses the latest `projection_3h` coefficients
+          - and is applied as described in [ml](../ml/README.md#3-h-proje
+          -ction-one-model-per-platform).                                
+       91 +- Trend score (Roblox, planned) uses the latest `expected_play
+          +ers` coefficients and the [cold start rule](../ml/README.md#ex
+          +pected-players-model-roblox-only) of that model.              
+       92 +- `projection_3h` (planned) uses the latest `projection_3h` co
+          +efficients and is applied as described in [ml](../ml/README.md
+          +#3-h-projection-one-model-per-platform).                      
+       93  
+       94 +### Micro-batch log                                           
+       95 +                                                              
+       96 +One log line per micro-batch, to see whether speed keeps up (i
+          +n an accelerated replay a micro-batch of 50 000 events must fi
+          +nish within a few tens of seconds): `batch_id`; events per kin
+          +d (`game`, `players`, `votes`, `meta`, `sort`, `invalid`); num
+          +ber of games; history documents read; milliseconds for the Mon
+          +goDB read, the computation, the writes and in total; per colle
+          +ction `matched`, `modified`, `upserted` and `rejected (older o
+          +r already written)`. Durations are measured in the I/O layer o
+          +nly; no processing logic reads a clock.                       
+       97 +                                                              
+       98  ### Recovery
+       99  
+      100  - A speed-only outage resumes from the speed checkpoint ([infr
+           a](../infra/README.md#design--rules)) as long as it is shorter
+            than the [Kafka retention](../contracts/kafka-topics.md#topic
+           -settings).
+       76 -- Timestamp-conditional upserts make replays safe; a unique in
+          -dex alone would let an old replay overwrite newer values.     
+      101 +- A longer outage: `failOnDataLoss=false`, so Spark logs a dat
+          +a-loss warning and continues from the oldest offset still in K
+          +afka instead of stopping for good. The job logs this setting a
+          +t startup.                                                    
+      102 +- Fail fast: any error other than `E11000` (MongoDB unreachabl
+          +e, timeout, another write error) raises from `foreachBatch`, t
+          +he query stops and the process exits non-zero. There are no re
+          +tries inside the job. The container restarts by itself ([infra
+          +](../infra/README.md#design--rules)) and Spark repeats the mic
+          +ro-batch from the checkpoint.                                 
+      103 +- Timestamp-conditional upserts make replays safe; a unique in
+          +dex alone would let an old replay overwrite newer values. In a
+          + repeated micro-batch, the documents already written have the 
+          +same guard timestamp, so they are rejected and the derived fie
+          +lds are computed identically.                                 
+      104 +- A high `rejected (older or already written)` count in the fi
+          +rst micro-batches after a restart or a replay is normal: it co
+          +unts the speed's own documents written before the failure.    
+      105  
+      106  ## Code map
+      107  
+      108  | path | what it contains |
+      109  |---|---|
+       82 -| `src/gametrend/speed/` | not implemented yet |              
+      110 +| `src/gametrend/speed/__main__.py` | entry point, `python -m 
+          +gametrend.speed` |                                            
+      111 +| `src/gametrend/speed/config.py` | `Settings`, `settings_from
+          +_env` (`KAFKA_BOOTSTRAP`, `MONGO_URI`, `SPEED_CHECKPOINT_DIR`,
+          + `SPEED_MAX_OFFSETS_PER_TRIGGER`) |                           
+      112 +| `src/gametrend/speed/job.py` | Spark and MongoDB I/O: `start
+          +_query` (Kafka source options, `foreachBatch`, checkpoint), `m
+          +ake_handler` (collect + process + log), `MongoStore` (history 
+          +read, `bulk_write`), `main` |                                 
+      113 +| `src/gametrend/speed/parse.py` | Kafka records -> `PlayerEve
+          +nt`, `VotesEvent`, `MetaEvent` with UTC `datetime`s and `games
+          +` field names; counts per kind and `invalid` |                
+      114 +| `src/gametrend/speed/windows.py` | `predecessor_range`, `gro
+          +wth_range`, `game_ranges`, `merge_ranges`, `history_filter`, `
+          +HISTORY_PROJECTION` |                                         
+      115 +| `src/gametrend/speed/scoring.py` | `reduce_players`, `reduce
+          +_votes`, `reduce_metas`, `score_game` (`new_visits` chain and 
+          +growth), `history_by_game`, `score_players` |                 
+      116 +| `src/gametrend/speed/writes.py` | field groups, `guarded_ups
+          +ert` (`$set`/`$unset`, `Int64`), `player_op`, `votes_op`, `met
+          +a_op`, `summarize` (E11000 counted, other errors raise `WriteF
+          +ailed`) |                                                     
+      117 +| `src/gametrend/speed/microbatch.py` | `process_batch` (one m
+          +icro-batch against an injected store), `history_filters`, `Bat
+          +chReport`, `format_report` |                                  
+      118  
+      119  ## Tests
+      120  
+       86 -Commands: [RUNNING.md](../RUNNING.md#running-tests). Coverage:
+          - TBD.                                                         
+      121 +Commands: [RUNNING.md](../RUNNING.md#running-tests). `tests/sp
+          +eed/`, no network, no Docker; MongoDB is replaced by a fake st
+          +ore.                                                          
+      122  
+      123 +- parsing: every kind of both platforms, `meta` with missing o
+          +ptional fields, `sort` dropped, broken JSON, missing or mistyp
+          +ed fields, impossible dates, unknown topic; every event ingest
+          +ion builds from the recorded payloads in `api_test/responses/`
+          + parses without an invalid one;                               
+      124 +- ranges: predecessor and growth bounds, references at both to
+          +lerance edges, merging in normal operation, one late event, di
+          +sjoint, nested and touching ranges;                           
+      125 +- scoring: several observations per bucket, ties independent o
+          +f order, chains with and without a predecessor, predecessor st
+          +rictly before the first bucket, reset, the 1 h gap boundary, S
+          +team without visits, growth from history and from the micro-ba
+          +tch, a newer bucket version winning over MongoDB, zero and mis
+          +sing references, current zero (-100), each game against its ow
+          +n history;                                                    
+      126 +- writes: `$set` / `$unset` per group, vote and player groups 
+          +kept apart, Steam fields only, `Int64` types, the votes guard 
+          +and bucket, `games` with missing optional fields, E11000 count
+          +ed, other write errors and write concern errors raising;      
+      127 +- micro-batch: one history query per platform, a whole micro-b
+          +atch end to end, an empty micro-batch, the log line;          
+      128 +- `spark` marker: the `foreachBatch` handler on a local Spark 
+          +DataFrame.                                                    
+      129 +                                                              
+      130  ## Open questions
+      131  
+       90 -- Trend score needs `genre_l1` and game age (from `created`) f
+          -rom [`games`](../contracts/mongodb-collections.md#games), but 
+          -`games` is neither in Inputs nor listed as read by speed in th
+          -e contract. Decide how speed gets them and update Inputs and t
+          -he contract. Owner B with D.                                  
+      132 +- Trend score needs `genre_l1` and game age (from `created`) f
+          +rom [`games`](../contracts/mongodb-collections.md#games), but 
+          +`games` is neither in Inputs nor listed as read by speed in th
+          +e contract. Decide how speed gets them and update Inputs and t
+          +he contract. Belongs to the planned trend score module. Owner 
+          +B with D.                                                     
+      133 +- The [dashboard](../dashboard/README.md) ranks Roblox games b
+          +y `trend_score`, which stays absent until the ml models exist.
+          + Fallback ranking until then, e.g. by `growth_1h`? Decision: o
+          +wner D.                                                       
+
+● Teraz common, infra, ingestion i RUNNING.
+
+● Bash(cd "." &&
+      python - <<'EOF'
+      p='architecture/common/README.md'; s=open(p,encoding='utf-8').read()…)
+  ⎿  Updated architecture\common\README.md (+8 -2)
+      2  
+      3  ## Purpose
+      4  
+      5 -Shared code that several areas must compute identically: metric 
+        -definitions (bucketing, growth, `new_visits`), the history read 
+        -across 5-minute and hourly data, and the retention cutoff. Not a
+        - place for area-specific helpers.                               
+      5 +Shared code that several areas must compute identically: metric 
+        +definitions (bucketing, growth, `new_visits`), the history read 
+        +across 5-minute and hourly data, the retention cutoff, and the K
+        +afka event contract check used by the producers and by speed. No
+        +t a place for area-specific helpers.                            
+      6  
+      7  ## Owner
+      8  
+     ...
+      15  | metric functions (bucket, growth, `new_visits`) | in-progress
+           | used by speed and batch |
+      16  | history read (`read_metrics`) | planned | used by dashboard (
+          and ml if needed) |
+      17  | retention cutoff | in-progress | used by batch retention and 
+          history read |
+      18 +| Kafka event contract check | in-progress | used by ingestion 
+         +(before sending) and speed (after reading) |                   
+      19  
+      20  ## Inputs
+      21  
+      22  - [`game_metrics`](../contracts/mongodb-collections.md#game_met
+          rics), [`game_metrics_hourly`](../contracts/mongodb-collections
+          .md#game_metrics_hourly) - for history reads.
+      23 +- [Kafka topics](../contracts/kafka-topics.md) - the event form
+         +at the contract check implements.                              
+      24  
+      25  ## Outputs
+      26  
+     ...
+      32  - Metric functions take plain Python values (`int | None`, time
+          zone-aware UTC `datetime`) and raise `ValueError` on NaN, `pd.N
+          A`, numpy scalars or naive datetimes. Callers reading pandas or
+           other loose sources convert explicitly with the normalisation 
+          helper first; a batch error must fail loudly, never write NaN.
+      33  - History reads go through one function, planned as `read_metri
+          cs(platform, id, from, to)`, choosing per UTC hour: the hour's 
+          5-minute documents from `game_metrics` if it has any, otherwise
+           its `game_metrics_hourly` document. This does not depend on th
+          e history read and the batch retention job computing the same c
+          utoff.
+      34  - Retention cutoff: start of the UTC hour of "now" minus the [`
+          game_metrics` retention](../contracts/mongodb-collections.md). 
+          "Now" is data time, passed in by the caller ([conventions § Tim
+          e](../contracts/conventions.md#time)). The retention can be ove
+          rridden (e.g. shorter for the demo) but never below 25 h, becau
+          se speed reads `game_metrics` back 24 h + 20 min for `growth_24
+          h`.
+      35 +- The Kafka contract check is the one implementation of the [ev
+         +ent format](../contracts/kafka-topics.md): the producers drop w
+         +hat fails it, speed counts and drops it. A contract change is m
+         +ade there once, with the contract file.                        
+      36 +                                                               
+      37  ### How speed and batch call the metric functions
+      38  
+      39  Both work on the observations of one game, in time order:
+     ...
+      49  |---|---|
+      50  | `src/gametrend/common/metrics.py` | `Observation`; `bucket_st
+          art`, `hour_start`; `latest_per_bucket`, `last_with_visits`; `v
+          isit_delta`, `visit_deltas`, `hourly_new_visits`; `growth`, `fi
+          nd_reference`, `growths`; constants `BUCKET`, `MAX_VISIT_GAP`, 
+          `GROWTH_TOLERANCE`, `GROWTH_HORIZONS` |
+      51  | `src/gametrend/common/normalize.py` | `to_python` (NaN / NaT 
+          / `pd.NA` -> None, numpy scalars -> int / float, `pd.Timestamp`
+           -> UTC `datetime`), `to_observation`; recognises pandas and nu
+          mpy without importing them |
+      52 +| `src/gametrend/common/kafka_contract.py` | `is_valid(platform
+         +, event)` (exactly the contract's fields, required ones present
+         +, types), `SCHEMA`; `TOPIC` (platform -> topic) and `PLATFORM_O
+         +F_TOPIC` |                                                     
+      53  | `src/gametrend/common/retention.py` | `retention_cutoff(now, 
+          retention)`; constants `GAME_METRICS_RETENTION`, `MIN_RETENTION
+          ` |
+      54  
+      55  ## Tests
+     ...
+      61  - hourly sum: only missing deltas give missing, zero deltas giv
+          e 0, NaN and negative deltas rejected;
+      62  - growth: zero and missing reference, current zero (-100), the 
+          15 min tolerance boundary, ties, references without players ski
+          pped, references from history, from the micro-batch and from bo
+          th merged;
+      63  - normalisation: pandas and numpy missing values and scalars, a
+           nullable `Int64` frame;
+      59 -- retention cutoff: full hour, mid hour, other retention, naive
+         - `now`, the 25 h minimum.                                      
+      64 +- retention cutoff: full hour, mid hour, other retention, naive
+         + `now`, the 25 h minimum;                                      
+     … 4 more lines (ctrl+o to expand)
+  ⎿  Updated architecture\infra\README.md (+3 -3)
+      38  - Kafka data lives in the named volume `gametrend_kafka-data`: 
+          it survives `restart`, `kill` and `down`, and only `down -v` de
+          letes it. `CLUSTER_ID` is stored there, so it must not change.
+      39  - `kafka-init` runs on every `up -d`, not on `restart`. It keep
+          s existing topics and their data, applies the contract's settin
+          gs to them, and fails if a topic has a different partition coun
+          t, which Kafka cannot lower.
+      40  - A service that needs the topics uses `depends_on` on `kafka-i
+          nit` with `service_completed_successfully`: Compose then starts
+           it after `kafka-init` and not at all if `kafka-init` fails. `s
+          ervice_healthy` on `kafka` is not enough.
+      41 -- Nothing restarts a stopped service: there is no restart polic
+         -y.                                                             
+      41 +- Nothing restarts a stopped service: there is no restart polic
+         +y. One exception: `speed` has `restart: on-failure:5`. It fails
+         + fast on any MongoDB error and resumes from its checkpoint, so 
+         +a short MongoDB outage during a long run or the demo heals itse
+         +lf instead of leaving the dashboard stale. Each attempt waits f
+         +or pymongo's server selection timeout (30 s) plus the Spark sta
+         +rt, so 5 attempts cover a few minutes; 5 failures in a row poin
+         +t to a real bug and show as `exited` in `docker compose ps`.   
+      42  - Kafka and MongoDB listen on localhost only and have no authen
+          tication.
+      43  
+      44  ### MongoDB
+     ...
+      74  ### Disk sizing
+      75  
+      76  - Retention periods are defined in the contracts: [MongoDB](../
+          contracts/mongodb-collections.md), [Kafka](../contracts/kafka-t
+          opics.md#topic-settings), [Parquet](../contracts/parquet-master
+          .md#general).
+      77 -- The proposal estimates about 0.5M source events/day, 5-8 MB/d
+         -ay of Parquet. MongoDB documents and indexes, checkpoints and K
+         -afka retention come on top; measure total disk usage during the
+         - full-stack run and record it here.                            
+      77 +- Event volume: about 3M events/day (about 1,640 Roblox games w
+         +ith a `game` event every minute, about 2.4M; Roblox `votes` abo
+         +ut 470k; Steam about 80k). The proposal's estimate (0.5M events
+         +/day, 5-8 MB/day of Parquet) is too low and the Parquet size pe
+         +r day has to be measured again. MongoDB documents and indexes, 
+         +checkpoints and Kafka retention come on top; measure total disk
+         + usage during the full-stack run and record it here.           
+      78  
+      79  ## Code map
+      80  
+     ...
+      94  
+      95  ## Open questions
+      96  
+      97 -- Restart policy for long runs (`kafka` stays down after a cras
+         -h or a Docker restart). Owner A.                               
+      97 +- Restart policy for long runs for the other services (`kafka` 
+         +stays down after a crash or a Docker restart); `speed` has one 
+         +already. Owner A.                                              
+  ⎿  Updated architecture\ingestion\README.md (+1 -1)
+      79  
+      80  Commands: [RUNNING.md](../RUNNING.md#running-tests).
+      81  
+      82 -Parsing and validation are tested against `api_test/responses/*
+         -.json`, which holds a recorded response of every endpoint, and 
+         -against the same responses from the mock (with `_mock`).       
+      82 +Parsing and validation are tested against `api_test/responses/*
+         +.json`, which holds a recorded response of every endpoint, and 
+         +against the same responses from the mock (with `_mock`). The co
+         +ntract check itself is shared with speed and lives in [common](
+         +../common/README.md) (`gametrend.common.kafka_contract`), with 
+         +its tests; the events built from the recorded payloads are also
+         + checked against it there and in speed's tests.                
+      83  
+      84  Development, verification and the demo run against the mock; a 
+          run against the real APIs is not required (same code path, only
+           the base URLs differ).
+      85  
+
+● Bash(cd "." &&
+      python - <<'EOF'
+      p='architecture/ingestion/README.md'; s=open(p,encoding='utf-8').read()…)
+  ⎿  Updated architecture\ingestion\README.md (+1 -1)
+      79  
+      80  Commands: [RUNNING.md](../RUNNING.md#running-tests).
+      81  
+      82 -Parsing and validation are tested against `api_test/responses/*
+         -.json`, which holds a recorded response of every endpoint, and 
+         -against the same responses from the mock (with `_mock`). The co
+         -ntract check itself is shared with speed and lives in [common](
+         -../common/README.md) (`gametrend.common.kafka_contract`), with 
+         -its tests; the events built from the recorded payloads are also
+         - checked against it there and in speed's tests.                
+      82 +Parsing and validation are tested against `api_test/responses/*
+         +.json`, which holds a recorded response of every endpoint, and 
+         +against the same responses from the mock (with `_mock`). The co
+         +ntract check itself is shared with speed and lives in [common](
+         +../common/README.md) (`gametrend.common.kafka_contract`), with 
+         +its tests. Ingestion's tests and speed's tests both check the e
+         +vents built from the recorded payloads against it.             
+      83  
+      84  Development, verification and the demo run against the mock; a 
+          run against the real APIs is not required (same code path, only
+           the base URLs differ).
+      85  
+
+● Bash(cd "." &&
+      python - <<'EOF'
+      p='architecture/RUNNING.md'; s=open(p,encoding='utf-8').read()…)
+  ⎿  Updated architecture\RUNNING.md (+7 -4)
+       8  |---|---|---|
+       9  | API investigation | yes | `python api_test/api_test.py` (stan
+          dard library only, calls the real APIs, writes `api_test/respon
+          ses/`) |
+      10  | Kafka, MongoDB | yes | see [Infrastructure](#infrastructure) 
+          |
+      11 -| Spark image (`speed`, `batch` services) | image and `spark` t
+         -ests yes, jobs not yet | see [Spark](#spark) |                 
+      11 +| Spark image (`speed`, `batch` services) | image and `spark` t
+         +ests yes; speed job yes, batch job not yet | see [Spark](#spark
+         +) |                                                            
+      12 +| speed | yes (in Docker, profile `spark`) | see [Running each 
+         +area](#running-each-area) |                                    
+      13  | mock API | yes | see [Running each area](#running-each-area) 
+          (no Docker image yet) |
+      14  | other areas | not yet | see the [index](README.md) |
+      15  
+     ...
+      83  
+      84  ```
+      85  docker compose --profile spark build      # build gametrend-spa
+          rk:dev; again after a change of uv.lock or infra/spark/
+      85 -docker compose --profile spark up -d      # start speed and bat
+         -ch (fails until their jobs exist)                              
+      86 +docker compose --profile spark up -d speed   # start the speed 
+         +job only                                                       
+      87 +docker compose --profile spark up -d      # start speed and bat
+         +ch (batch fails until its job exists)                          
+      88  docker stats --no-stream                  # memory per service,
+           against the limits in docker-compose.yml
+      89  ```
+      90  
+     ...
+      107  | area | command | needs |
+      108  |---|---|---|
+      109  | ingestion | TBD | Kafka, MongoDB (`tracked_games`) |
+      108 -| speed | TBD | Kafka, MongoDB, Spark |                       
+      110 +| speed | `docker compose --profile spark up -d speed`, log: `
+          +docker compose logs -f speed` | Kafka, MongoDB, Spark image; e
+          +vents in Kafka (ingestion) |                                  
+      111  | batch | TBD | Kafka, MongoDB, Spark, `/data/master` volume |
+      112  | matching | TBD | MongoDB, network (Roblox search API) |
+      113  | ml | TBD | MongoDB, Spark |
+     ...
+      116  | mockapi | `uv run python -m gametrend.mockapi serve --data-d
+           ir <collector data dir>` | a collector archive |
+      117  | mockapi reference client | `uv run python -m gametrend.mocka
+           pi check --base-url http://127.0.0.1:8080 --duration 300 --dat
+           a-dir <collector data dir>` | a running mock |
+      118  
+      119 +speed: one log line per micro-batch ([speed § Micro-batch log]
+          +(speed/README.md#micro-batch-log)). Optional variable `SPEED_M
+          +AX_OFFSETS_PER_TRIGGER` (set under `speed` in `docker-compose.
+          +yml`; default in [speed](speed/README.md#reading-kafka)). To p
+          +rocess Kafka again from the start, stop speed and delete its c
+          +heckpoint: `docker compose stop speed`, then `docker volume rm
+          + gametrend_speed-checkpoint`; the guarded upserts keep the exi
+          +sting MongoDB data correct.                                   
+      120 +                                                              
+      121  `serve` options (each also an environment variable, see `.env.
+           example`): `--port` (8080), `--a0` (replay start, default the 
+           archive start), `--start` (wall-clock instant of `--a0`, defau
+           lt now; pass the same pair to continue after a restart), `--sp
+           eed` (1), `--errors replay|off`, `--inject <p>`. `check` witho
+           ut `--data-dir` only measures gaps and leads; with it, it also
+            compares every answer with the archive. Behaviour: [mockapi](
+           mockapi/README.md#using-the-mock-from-a-producer).
+      122  
+      123  ## Running tests
+     ...
+      136  docker compose run --rm --no-deps speed pytest -m spark
+      137  ```
+      138  
+      135 -Exit code 5 means that no `spark` tests exist yet.            
+      139  
+      140  ## Troubleshooting
+     … 1 more lines (ctrl+o to expand)
+
+● Bash(cd "." &&
+      python - <<'EOF'
+      p='architecture/RUNNING.md'; s=open(p,encoding='utf-8').read()…)
+  ⎿  Updated architecture\RUNNING.md (+3 -1)
+      116  | mockapi | `uv run python -m gametrend.mockapi serve --data-d
+           ir <collector data dir>` | a collector archive |
+      117  | mockapi reference client | `uv run python -m gametrend.mocka
+           pi check --base-url http://127.0.0.1:8080 --duration 300 --dat
+           a-dir <collector data dir>` | a running mock |
+      118  
+      119 -speed: one log line per micro-batch ([speed § Micro-batch log]
+          -(speed/README.md#micro-batch-log)). Optional variable `SPEED_M
+          -AX_OFFSETS_PER_TRIGGER` (set under `speed` in `docker-compose.
+          -yml`; default in [speed](speed/README.md#reading-kafka)). To p
+          -rocess Kafka again from the start, stop speed and delete its c
+          -heckpoint: `docker compose stop speed`, then `docker volume rm
+          - gametrend_speed-checkpoint`; the guarded upserts keep the exi
+          -sting MongoDB data correct.                                   
+      119 +speed: one log line per micro-batch ([speed § Micro-batch log]
+          +(speed/README.md#micro-batch-log)). Optional variable `SPEED_M
+          +AX_OFFSETS_PER_TRIGGER` (set under `speed` in `docker-compose.
+          +yml`; default in [speed](speed/README.md#reading-kafka)). To p
+          +rocess Kafka again from the start, remove the speed container 
+          +and its checkpoint: `docker compose --profile spark rm -sf spe
+          +ed`, then `docker volume rm gametrend_speed-checkpoint` (a sto
+          +pped container still holds the volume); the guarded upserts ke
+          +ep the existing MongoDB data correct.                         
+      120  
+      121  `serve` options (each also an environment variable, see `.env.
+           example`): `--port` (8080), `--a0` (replay start, default the 
+           archive start), `--start` (wall-clock instant of `--a0`, defau
+           lt now; pass the same pair to continue after a restart), `--sp
+           eed` (1), `--errors replay|off`, `--inject <p>`. `check` witho
+           ut `--data-dir` only measures gaps and leads; with it, it also
+            compares every answer with the archive. Behaviour: [mockapi](
+           mockapi/README.md#using-the-mock-from-a-producer).
+      122  
+     ...
+      146  | `produce()` raises nothing, the delivery callback gets `UNKN
+           OWN_TOPIC_OR_PART` after 30 s | the topic does not exist (a ty
+           po, or `kafka-init` has not finished) | fix the name, or wait 
+           for `kafka-init` |
+      147  | `kafka-init` exits with 1: `exists with a partition count ot
+           her than` | a topic was created by hand or the contract change
+           d; Kafka cannot lower the partition count | `docker compose do
+           wn`, then `docker volume rm gametrend_kafka-data` deletes all 
+           Kafka data; the next start recreates the topics |
+      148  | `kafka` exits with 1: `Invalid cluster.id` | `CLUSTER_ID` di
+           ffers from the one stored in the volume | restore the old valu
+           e, or delete `gametrend_kafka-data` as above |
+      149 +| `speed` is `exited` in `docker compose ps` | it failed 5 tim
+          +es in a row (restart policy `on-failure:5`), e.g. MongoDB or K
+          +afka down for minutes, or a bug | read `docker compose logs sp
+          +eed`, fix the cause, `docker compose --profile spark up -d spe
+          +ed`; it resumes from its checkpoint |                         
+      150 +| many `rejected (older or already written)` in the speed log 
+          +after a restart | the repeated micro-batch meets documents spe
+          +ed already wrote | nothing, this is normal ([speed § Recovery]
+          +(speed/README.md#recovery)) |                                 
+      151  | `mongo-init` exits with 1: `IndexOptionsConflict` or `IndexK
+           eySpecsConflict` | an index was created by hand or the contrac
+           t changed | drop that index with `mongosh`, or `docker compose
+            down`, then `docker volume rm gametrend_mongo-data` |
+      152  | a client on this computer: `ServerSelectionTimeoutError` men
+           tioning `mongodb:27017` | it connected with `replicaSet=rs0` a
+           nd was sent the member name, which resolves only inside Docker
+            | use `MONGO_URI` from `.env.example` (`directConnection=true
+           `) |
+      153  | `Failed to find data source: kafka` in a Spark container | t
+           he image was built without the connector or is outdated | `doc
+           ker compose --profile spark build` |
+
+● Dokumentacja jest zaktualizowana pod to, co zweryfikowałeś. Kontrakty są bez
+  zmian, a statusów nie podniosłem do implemented.
+
+  speed/README.md (architecture/speed/README.md):
+  - Purpose, Status i Inputs mówią teraz jasno, że trend_score, projection_3h i
+    czytanie model_coeffs są zablokowane, dopóki nie ma modeli ml.
+  - Nowa sekcja „Reading Kafka”: jedno query na oba topiki, walidator z common,
+    earliest i maxOffsetsPerTrigger z oszacowaniem pamięci.
+  - W „Buckets and deduplication” są grupy pól jako tabela, $set/$unset, zasada
+    jednego zapisu na grupę i kubełek, tie-breaki i Int64.
+  - Opisałem odczyt historii przez scalanie przedziałów. Zdanie „the exact
+    filter is in common” usunąłem.
+  - Nowa sekcja „Micro-batch log”.
+  - W „Recovery” są failOnDataLoss=false, fail fast z automatycznym restartem
+    kontenera i notka, że wysoki rejected po restarcie jest normalny.
+  - Uzupełniłem code map i opis testów. W open questions jest pytanie do D o
+    ranking Robloxa bez trend_score, z sugestią fallbacku na growth_1h; decyzja
+    należy do D.
+
+  common/README.md (architecture/common/README.md): Purpose, Status, Inputs,
+  reguły, code map i testy obejmują teraz kafka_contract.
+
+  infra/README.md (architecture/infra/README.md):
+  - wyjątek restart: on-failure:5 dla speeda z uzasadnieniem;
+  - nowy szacunek wolumenu, ~3M eventów/dobę; zaznaczyłem, że rozmiar Parquetu
+    na dobę trzeba zmierzyć od nowa;
+  - open question o restart policy dotyczy już tylko pozostałych serwisów.
+
+  ingestion/README.md (architecture/ingestion/README.md): w Tests jest odnośnik,
+  że sprawdzanie kontraktu jest teraz w common.
+
+  RUNNING.md (architecture/RUNNING.md):
+  - speed oznaczony jako działający, z komendą startu i komendą do logów;
+  - SPEED_MAX_OFFSETS_PER_TRIGGER;
+  - reset checkpointu przez rm -sf i potem docker volume rm, bo zatrzymany
+    kontener dalej trzyma wolumen;
+  - dwa nowe wiersze w troubleshootingu: speed jako exited po 5 restartach oraz
+    dużo rejected po restarcie;
+  - usunąłem nieaktualne zdanie „Exit code 5 means that no spark tests exist
+    yet”.
+
+  Do Twojej decyzji:
+  - Status implemented. Moduły speeda mają status in-progress z notatką
+    „verified on the mock”. Zgodnie z AGENTS.md podnoszę go tylko na Twoje
+    polecenie. Wystarczy, że powiesz, a zmienię speed i common na implemented.
+  - Ingestion w docs jest nieaktualny w dwóch miejscach, poza zakresem tego
+    taska:
+    - code map w ingestion/README.md (architecture/ingestion/README.md) dalej
+      mówi „not implemented yet”;
+    - wiersz ingestion w tabeli „Running each area” w RUNNING.md ma TBD.
+
+    Mogę je uzupełnić w osobnym kroku.
+
+  Zmiany nie są zacommitowane.

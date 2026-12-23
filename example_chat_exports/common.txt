@@ -1,0 +1,1724 @@
+
+> <ide_opened_file>The user opened the file priv\chats\infra.md in the IDE. This may or may
+  not be related to the current task.</ide_opened_file>
+
+> Implementujemy obszar common (pakiet B, mój). Przeczytaj AGENTS.md,
+  architecture/common/README.md, sekcję Metric definitions i game_metrics /
+  game_metrics_hourly w architecture/contracts/mongodb-collections.md,
+  architecture/contracts/conventions.md oraz sekcje Design w
+  architecture/speed/README.md i architecture/batch/README.md.
+
+  Mój plan:
+  - src/gametrend/common/metrics.py, czyste funkcje bez Sparka i Mongo:
+    - bucket_start(ts) -> początek 5-min kubełka (UTC, floor);
+    - visit_delta(prev_visits, curr_visits) -> int albo None (spadek licznika =
+  reset, wtedy None);
+    - find_reference(history, target_ts, tolerance=15 min) -> obserwacja
+  najbliższa target_ts w oknie ±15 min albo None;
+    - growth(curr_players, ref_players) -> procent albo None (mianownik 0 albo
+  brak danych).
+  - src/gametrend/common/retention.py: retention_cutoff(now, days=14) ->
+  początek godziny UTC, now przekazywane z zewnątrz.
+  - read_metrics (odczyt historii z dwóch kolekcji) odkładam na później, bo to
+  pod dashboard.
+  - Definicja new_visits w speed: różnica między visits tej obserwacji a
+  poprzednią zapisaną obserwacją tej gry. Suma takich różnic w godzinie ma się
+  zgadzać z new_visits w batchu.
+  - Batch użyje tych samych funkcji w Sparku (applyInPandas albo UDF po grupach
+  gier).
+  - Testy w tests/common/, bez sieci i bez Sparka.
+
+  Użyj skilla grilling: zadaj mi 5 najważniejszych pytań o ten plan, po jednym
+  naraz, każde z rekomendacją. Szukaj miejsc, gdzie plan jest niejasny,
+  sprzeczny z kontraktem albo gdzie speed i batch mogą policzyć różne liczby.
+  Kodu jeszcze nie pisz, komend nie uruchamiaj.
+
+● Skill(grilling)
+  ⎿  Successfully loaded skill
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Przeczytałem AGENTS.md, dokumentację common, kontrakty (game_metrics,
+  game_metrics_hourly, Metric definitions, conventions) oraz sekcje Design w
+  speed i batch. Zgodnie z Twoją prośbą zadaję pytania po jednym, zaczynając od
+  tego, gdzie ryzyko rozjazdu liczb jest największe.
+
+  ---
+
+  ❓ Q1 – Czym jest „poprzednia obserwacja” dla new_visits?
+
+  Według planu speed liczy visits tej obserwacji minus visits poprzedniej
+  zapisanej obserwacji tej gry. Batch liczy z Parquet, a tam są wszystkie
+  zdarzenia. W trzech sytuacjach te dwie warstwy zobaczą inne obserwacje:
+
+  1. Dwie obserwacje w jednym kubełku 5-min. Speed nadpisuje dokument, bo
+     wygrywa nowsze observed_at, więc zostaje tylko późniejsza obserwacja. Batch
+     widzi obie. Bez resetów suma różnic się teleskopuje i wynik jest ten sam.
+     Jeśli jednak pośrodku był reset licznika, speed i batch dostaną inne
+     liczby.
+  2. Zdarzenie spóźnione albo w złej kolejności. Najpierw przychodzi kubełek N+1
+     i speed liczy deltę względem N-1. Potem przychodzi N i speed liczy deltę N
+     względem N-1. Przedział od N-1 do N zostaje policzony dwa razy, a batch
+     policzy go raz.
+  3. Granica godziny. Plan nie mówi, do której godziny należy delta między
+     obserwacją z 13:58 a obserwacją z 14:03. Nie mówi też, że batch musi
+     sięgnąć do ostatniej obserwacji poprzedniej godziny, żeby policzyć pierwszą
+     deltę w godzinie.
+
+  Kontrakt mówi tylko „consecutive cumulative visit observations”, więc tych
+  przypadków nie rozstrzyga.
+
+  ➡️ Rekomendacja:
+  - „Obserwacja” to kubełek 5-min po deduplikacji: na kubełek zostaje obserwacja
+    z najpóźniejszym observed_at, tak samo jak w speed. Batch najpierw robi tę
+    samą redukcję, a dopiero potem liczy delty, więc obie warstwy liczą na tym
+    samym ciągu.
+  - Poprzednik to najbliższy wcześniejszy kubełek z polem visits, bez limitu
+    odstępu. Batch sięga po niego także do poprzedniej godziny.
+  - Delta należy do godziny późniejszego kubełku: hour_ts = floor(ts_later, 1h).
+  - Spóźnione zdarzenia: speed nie przelicza następnego kubełka. Akceptujemy, że
+    live new_visits może być wtedy zawyżone, a batch jest autorytatywny
+    (zgodnie z „Recovery and authority”). Zapisujemy to w docs common jako znane
+    ograniczenie.
+
+  To doprecyzowanie trzeba dopisać do Metric definitions w kontrakcie (reguła 1,
+  review od właścicieli speed i batch).
+
+  Czy przyjmujesz tę definicję?
+
+> Q1: definicję przyjmuję (kubełek po deduplikacji, poprzednik bez limitu
+  odstępu, delta należy do godziny późniejszego kubełka, batch jest
+  autorytatywny, doprecyzowanie trafia do Metric definitions). Doprecyzowuję
+  dwie rzeczy:
+
+  1. Mikro-batch speed zawiera wiele kubełków tej samej gry. Przy demo na
+  --speed 288 w jednym mikro-batchu będzie kilkadziesiąt kubełków na grę. Speed
+  nie może liczyć każdego z nich względem ostatniego dokumentu w Mongo. Ma
+  posortować kubełki gry w mikro-batchu i liczyć delty łańcuchowo: pierwszy
+  kubełek względem ostatniego dokumentu z Mongo, każdy następny względem
+  poprzedniego z batcha.
+  2. Żeby speed i batch liczyły naprawdę tym samym kodem, a nie tylko tą samą
+  definicją, w common mają być funkcje działające na ciągach, nie na
+  pojedynczych wartościach:
+     - latest_per_bucket(observations) -> jedna obserwacja na kubełek
+  (najpóźniejsze observed_at);
+     - visit_deltas(ordered_buckets, previous=None) -> delta albo None dla
+  każdego kubełka.
+       Speed woła je na kubełkach gry z mikro-batcha, z previous z Mongo. Batch
+  woła je na kubełkach gry z Parquetu, z previous z poprzedniej godziny.
+  visit_delta(prev, curr) może zostać jako funkcja pomocnicza.
+
+  Spóźnione zdarzenia: akceptuję jako znane ograniczenie. Dopisz tylko, że na
+  mocku praktycznie nie występują, bo jedna gra trafia na jedną partycję, w
+  kolejności, więc zdarzają się dopiero przy replayu albo restarcie.
+
+  Następne pytanie.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Przyjmuję obie korekty. Twoja uwaga o kolejności się zgadza: kluczem
+  wiadomości Kafki jest id gry (kafka-topics.md:9
+  (contracts/kafka-topics.md#L9)), więc wszystkie zdarzenia jednej gry z danego
+  topicu trafiają na tę samą partycję.
+
+  Jedno doprecyzowanie do Twojego punktu 1. previous z Mongo to ostatni dokument
+  z visits, którego ts jest ściśle mniejszy niż ts pierwszego kubełka gry w
+  mikro-batchu. Nie chodzi o ostatni dokument w ogóle. Bez tego dzieją się dwie
+  rzeczy:
+  - nowsza obserwacja kubełka, który już jest w Mongo, liczyłaby deltę względem
+    samej siebie;
+  - przy replayu previous byłoby z przyszłości.
+
+  ---
+
+  ❓ Q2 – Growth: względem jakiego czasu i z jakiej historii?
+
+  W planie jest find_reference(history, target_ts, tolerance=15 min) i
+  growth(curr, ref). Nie rozstrzyga on czterech rzeczy, a każda zmienia wynik:
+
+  1. Oś czasu. target_ts to ts − 1h (początek kubełka) czy observed_at − 1h? Gra
+     odpytywana co 15 minut ma obserwacje w różnych miejscach kubełków. Dla
+     odległości od celu to ma znaczenie, bo przy tolerancji ±15 min wybór osi
+     decyduje, czy referencja w ogóle się znajdzie.
+  2. Historia przy --speed 288. 1 h danych to około 12,5 s rzeczywistego czasu,
+     a 24 h to około 5 minut. Referencja sprzed godziny często będzie w tym
+     samym mikro-batchu, więc jeszcze jej nie ma w Mongo. Jeśli speed szuka
+     referencji tylko w Mongo, growth będzie losowo brakować, zależnie od granic
+     mikro-batchy.
+  3. Remis i braki. Dokument bez players (głosy przyszły pierwsze) nie może być
+     kandydatem. Plan nie mówi też, co zrobić, gdy dwie obserwacje są równo
+     odległe od celu.
+  4. Wzór. Zakładam (curr − ref) / ref × 100, czyli procenty (nie ułamek),
+     zgodnie z „percentage”.
+
+  ➡️ Rekomendacja:
+  - Oś czasu to observed_at, bo kontrakt mówi o „observations”: cel to
+    observed_at − 1h/3h/24h, kandydaci w oknie ±15 min wokół celu.
+  - Kandydatami są tylko obserwacje z polem players. Przy remisie wygrywa
+    wcześniejsza.
+  - Tak jak w Q1, funkcja działa na ciągu: growths(ordered_buckets, history).
+    history to dokumenty z Mongo z okna [pierwszy observed_at − 24h − 15min,
+    pierwszy ts) połączone z kubełkami z mikro-batcha po latest_per_bucket.
+    Wtedy wynik nie zależy od tego, jak Spark pokroił strumień.
+  - Wzór to (curr − ref) / ref × 100. Brak, gdy ref == 0 albo gdy brakuje
+    którejś obserwacji. curr == 0 jest poprawne i daje −100.
+
+  Batch nie liczy growth (game_metrics_hourly nie ma tego pola), więc tu nie ma
+  rozjazdu między speed i batch. Jest za to ryzyko rozjazdu między przebiegiem
+  live a replayem, i ta rekomendacja je usuwa.
+
+  Czy przyjmujesz?
+
+> Q2: przyjmuję oś observed_at, kandydatów tylko z players, remis na korzyść
+  wcześniejszej obserwacji, wzór (curr - ref) / ref * 100 i growths() na ciągu
+  z historią z Mongo połączoną z mikro-batchem. Twoje doprecyzowanie previous z
+  Q1 (ts ściśle mniejszy) też przyjmuję.
+
+  Poprawka do historii z Mongo: nie czytamy pełnego okna 24h. Przy
+  przyspieszonym replayu jeden mikro-batch obejmuje dużo czasu danych dla
+  wszystkich gier naraz, więc pełne 24h historii to bardzo dużo dokumentów na
+  każdy mikro-batch. Czytamy tylko trzy wąskie okna wokół celów, dla gier z
+  mikro-batcha:
+    [first_obs - h - 15 min, last_obs - h + 15 min] dla h = 1h, 3h, 24h,
+  z projekcją tylko {platform, id, observed_at, players}, jednym zapytaniem z
+  $or. Funkcja growths() w common zostaje czysta i dostaje dowolną listę
+  obserwacji historycznych. Za wybór okien odpowiada speed, nie common.
+
+  Następne pytanie.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Przyjmuję zawężone okna. Mam jedną uwagę dla właściciela speed (nie zmienia
+  common). Indeks game_metrics jest na ts, a nie na observed_at. Zapytanie z
+  warunkiem na observed_at nie skorzysta z indeksu, więc przy wielu grach Mongo
+  będzie przeszukiwać kolekcję. Lepiej zapytać po ts w oknie poszerzonym o 5
+  minut w lewo, bo observed_at zawsze mieści się w [ts, ts + 5 min):
+
+  ts ∈ [first_obs − h − 20 min, last_obs − h + 15 min]
+
+  Dokładny filtr ±15 min i tak robi growths().
+
+  Druga uwaga: okno dla h = 1h może nachodzić na kubełki z samego mikro-batcha.
+  Połączenie historii z Mongo i mikro-batcha powinno więc przejść przez
+  latest_per_bucket, żeby nowsza wersja kubełka wygrała ze starszą z Mongo.
+
+  ---
+
+  ❓ Q3 – „Poprzednik bez limitu odstępu” w batchu: skąd go wziąć?
+
+  W Q1 przyjęliśmy, że poprzednik to najbliższy wcześniejszy kubełek z visits,
+  bez limitu odstępu. Speed znajdzie go tanio jednym zapytaniem do Mongo (indeks
+  na ts). Batch liczy jednak z Parquetu, a game_metrics jest wynikiem speed, z
+  którego batch nie może korzystać („never from speed output”). Żeby znaleźć
+  poprzednika dla godziny H, batch musiałby w najgorszym razie przeszukać cały
+  Parquet wstecz, bo gra mogła mieć ostatnią obserwację dwa dni temu.
+  Partycjonowanie Parquetu jest jeszcze TBD (parquet-master.md:18
+  (contracts/parquet-master.md#L18)), więc nie da się tego zrobić tanio.
+
+  Jeśli batch ograniczy wyszukiwanie do np. 24 h wstecz, a speed nie, to po
+  przerwie w odpytywaniu gry dłuższej niż 24 h speed zapisze deltę, a batch nie.
+  To rozjazd, którego chcieliśmy uniknąć.
+
+  Opcje:
+  - A. Wspólny limit odstępu MAX_VISIT_GAP jako stała w common, używana przez
+    visit_deltas() w obu warstwach. Jeśli poprzednik jest starszy, delta jest
+    nieobecna, tak jak przy resecie. Zmienia to decyzję z Q1.
+  - B. Bez limitu: batch utrzymuje własny stan „ostatni kubełek z visits per
+    gra”, np. kolekcję albo plik. To dodatkowy stan do odtwarzania, który
+    komplikuje recovery.
+  - C. Bez limitu: batch zawsze skanuje cały Parquet. Archiwum ma około 6 dni,
+    więc to wykonalne, ale koszt rośnie z każdą godziną i obciąża ten sam ciąg
+    zadań co trening modeli.
+
+  ➡️ Rekomendacja: A, z MAX_VISIT_GAP = 24 h:
+  - Speed czyta poprzednika tylko z ts ∈ [first_ts − 24h, first_ts).
+  - Batch wczytuje Parquet z godzin [H − 24h, H + 1h).
+  - Obie warstwy wołają visit_deltas(..., max_gap=MAX_VISIT_GAP) z tym samym
+    wynikiem.
+
+  Delta po przerwie dłuższej niż doba i tak niewiele mówi o konkretnej godzinie:
+  przypisanie całej sumy do jednej godziny przekłamuje wykres. Limit trafia do
+  Metric definitions razem z doprecyzowaniem z Q1.
+
+  Czy zmieniamy Q1 na wspólny limit 24 h?
+
+> Uwagi do Q2: oba przyjmuję. Zapytanie po ts w oknie [first_obs - h - 20 min,
+  last_obs - h + 15 min], a połączenie historii z Mongo i mikro-batcha przez
+  latest_per_bucket.
+
+  Q3: wybieram A, wspólny limit w common, ale nie 24 h, tylko MAX_VISIT_GAP = 1
+  h. Twój własny argument przemawia za krótszym limitem: delta po długiej
+  przerwie przekłamuje wykres, a przy 24 h nadal wrzucamy całą dobę wizyt do
+  jednego kubełka. Gry są odpytywane co ok. 1 min, a najwolniejszy dopuszczalny
+  cykl to 15 min, więc przerwa powyżej 1 h oznacza awarię, nie normalną pracę.
+  Delta jest wtedy nieobecna, tak jak przy resecie. Przy okazji batch czyta
+  tylko Parquet z [H - 1h, H + 1h), a nie 25 h co godzinę.
+
+  Doprecyzowanie: odstęp mierzymy na observed_at (ta sama oś co growth), a nie
+  na ts kubełka. Speed szuka poprzednika w ts z [first_ts - 1h - 5 min,
+  first_ts), dokładny filtr robi visit_deltas(). Limit i definicję z Q1
+  dopisujemy do Metric definitions.
+
+  Następne pytanie.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Przyjmuję MAX_VISIT_GAP = 1 h mierzone na observed_at. Sprawdziłem, że to
+  zgadza się z dokumentacją: polling plan odpytuje gry częściej, a poll_minutes
+  (5 lub 15) jest najwolniejszym dopuszczalnym cyklem (ingestion/README.md:62
+  (ingestion/README.md#L62)). Dwa doprecyzowania do zapisania:
+
+  - Granica jest włącznie. Odstęp dokładnie 1 h daje deltę, powyżej 1 h delty
+    nie ma. W testach trzeba sprawdzić 1 h, 1 h + 1 ms oraz 1 h − 1 ms.
+  - Okno batcha [H − 1h, H + 1h) filtrujemy po czasie obserwacji (ts zdarzenia).
+    Granice kubełków 5-min pokrywają się z granicami godzin, więc
+    latest_per_bucket zawsze dostaje pełne kubełki. Pierwszy kubełek okna nie ma
+    wtedy poprzednika, ale nie należy do godziny H, więc go nie zapisujemy.
+
+  ---
+
+  ❓ Q4 – Brak, zero i pandas: co dokładnie zwracają funkcje i jak batch sumuje?
+
+  Kontrakt wymaga, żeby brak był nieobecnym polem, a 0 było prawdziwą
+  obserwacją. W planie widzę trzy miejsca, w których to się łatwo psuje:
+
+  1. Suma godzinowa. Godzina, w której wszystkie delty są nieobecne (reset,
+     przerwa > 1 h, pierwsza obserwacja gry), ma mieć new_visits nieobecne, a
+     nie 0. sum() w Sparku i w pandas domyślnie zwraca dla takiej godziny 0
+     (pandas) albo null (Spark), zależnie od API. Z kolei godzina z prawdziwymi
+     deltami równymi 0 musi dać 0.
+  2. Typy w applyInPandas. Kolumna visits z brakami staje się w pandas float64 z
+     NaN, a nie int z None. Funkcja sprawdzająca is None uzna NaN za liczbę, a
+     NaN - x cicho da NaN, które potem może trafić do Mongo jako NaN albo 0.
+     Kubełki z samymi głosami (bez players i bez visits) to normalny przypadek.
+  3. Obserwacja bez visits. Rozumiem, że taki kubełek jest pomijany przy
+     szukaniu poprzednika (plan mówi „z visits”). Nie wiadomo jednak, czy sam
+     dostaje deltę nieobecną, czy w ogóle nie jest elementem ciągu.
+
+  ➡️ Rekomendacja:
+  - Funkcje w common przyjmują i zwracają zwykłe typy Pythona (int | None,
+    datetime UTC-aware), a nie pandas. Na wejściu jedna funkcja pomocnicza
+    normalizuje NaN/NaT/pd.NA do None. Speed i batch wołają ją przed
+    visit_deltas()/growths(). Dzięki temu wynik nie zależy od tego, czy dane
+    przyszły z pymongo, czy z pandas.
+  - visit_deltas() zwraca wynik dla każdego kubełka. Kubełek bez visits dostaje
+    None i nie przesuwa poprzednika.
+  - Sumowanie godziny to też funkcja w common: hourly_new_visits(deltas) -> int
+    | None. Zwraca None, gdy żadna delta nie jest ważna, a w przeciwnym razie
+    sumę ważnych delt. Batch nie używa do tego F.sum. Wtedy także dashboard,
+    który sam sumuje kubełki 5-min dla godzin po cutoffie, dostanie identyczną
+    liczbę.
+  - Testy obejmują: godzinę z samymi None (wynik nieobecny), godzinę z deltami 0
+    (wynik 0), wejście z NaN oraz kubełek z samymi głosami.
+
+  Czy przyjmujesz?
+
+> Doprecyzowania do Q3: oba przyjmuję (granica 1 h włącznie, testy na 1 h, 1 h
+  + 1 ms i 1 h - 1 ms; pierwszy kubełek okna batcha służy tylko jako
+  poprzednik).
+
+  Q4: przyjmuję. Funkcje w common działają na zwykłych typach Pythona, kubełek
+  bez visits dostaje None i nie przesuwa poprzednika, hourly_new_visits() jest
+  w common (same None dają None, delty 0 dają 0), a testy są takie, jak
+  wypisałeś.
+
+  Dwie rzeczy:
+  1. Funkcje rdzeniowe (visit_deltas, growths, hourly_new_visits) nie mogą po
+  cichu przyjmować NaN. Jeśli dostaną float NaN albo pd.NA, rzucają ValueError,
+  a nie liczą dalej. Normalizacja do None to osobna, jawna funkcja pomocnicza
+  i to wołający musi ją wywołać. Przy błędzie w batchu chcę głośnej porażki, a
+  nie NaN w Mongo.
+  2. W batchu na wejściu applyInPandas używamy nullable dtypes (Int64 dla
+  visits i players, timestamp UTC), żeby brak nie zamieniał się w float. visits
+  to miliardy, więc trzymamy go jako int. Test: kubełek z samymi głosami i gra
+  z visits powyżej 2^31.
+
+  Ostatnie pytanie.
+
+● Obie rzeczy przyjmuję. Uzupełniam jedną: Series.to_list() na kolumnie Int64
+  zwraca pythonowe int i pd.NA, ale już zwykła iteracja po kolumnie albo .values
+  potrafi oddać numpy.int64 i pd.Timestamp. Proponuję więc, żeby funkcja
+  normalizująca zamieniała też numpy.integer na int i pd.Timestamp na datetime.
+  Funkcje rdzeniowe rzucają ValueError także na naiwny datetime (bez strefy).
+  Jest to ta sama zasada głośnej porażki, a pomyłka strefy czasowej przesuwa
+  kubełki o godziny i nic tego nie zgłasza.
+
+  ---
+
+  ❓ Q5 – retention_cutoff: skąd 14 dni i skąd „now”?
+
+  Funkcja retention_cutoff(now, days=14) jest prosta, ale wokół niej są trzy
+  problemy:
+
+  1. Dwa źródła prawdy. Wartość „14 dni” jest już w kontrakcie
+     (mongodb-collections.md (contracts/mongodb-collections.md), tabela
+     retention). Domyślne days=14 w kodzie to druga kopia, co łamie regułę 11
+     (jeden fakt w jednym miejscu). Jeśli ktoś zmieni kontrakt, kod tego nie
+     zauważy.
+  2. „Now” przy mocku. Mock serwuje oryginalne daty nagrań
+     (mockapi/README.md:129 (mockapi/README.md#L129)). Batch, który poda zegar
+     ścienny, wyliczy cutoff = dziś − 14 dni i usunie całe odtwarzane archiwum
+     za jednym razem. Sprawa jest już zapisana jako otwarte pytanie właściciela
+     E (mockapi/README.md:211 (mockapi/README.md#L211)). Common nie może jej
+     rozstrzygnąć sam, ale jego dokument powinien wymagać, żeby batch i
+     read_metrics brały „now” z tego samego źródła. Inaczej dashboard i retencja
+     wyliczą różne cutoffy.
+  3. Demo nic nie pokaże. Archiwum ma około 6 dni, a retencja 14 dni, więc na
+     demo retencja nigdy niczego nie usunie i transakcja z kroku 3 batcha nie
+     zostanie przetestowana na prawdziwych danych.
+
+  ➡️ Rekomendacja:
+  - W common jest jedna stała GAME_METRICS_RETENTION = timedelta(days=14) z
+    komentarzem-linkiem do kontraktu (link, nie kopia opisu). Sygnatura to
+    retention_cutoff(now, retention=GAME_METRICS_RETENTION) -> datetime, wynik
+    to floor_hour(now − retention). Przy naiwnym now funkcja rzuca ValueError.
+  - Parametr retention zostaje nadpisywalny. Batch może go wziąć ze zmiennej
+    środowiskowej (np. GAME_METRICS_RETENTION_HOURS w .env.example), żeby na
+    demo ustawić np. 48 h i pokazać działającą retencję. To decyzja właściciela
+    batch, common tylko na to pozwala.
+  - Źródło „now”: common go nie wybiera. W Open questions w common/README.md
+    dopisujemy zależność od pytania E z mockapi/README.md:211
+    (mockapi/README.md#L211) z wymaganiem „batch retention i read_metrics
+    używają tego samego zegara”. Moja propozycja dla E to czas replayu z
+    /_mock/clock, z wywołaniem na krawędzi I/O. Logika dostaje go jako parametr.
+  - Testy obejmują: cutoff wypadający dokładnie na pełnej godzinie, now w środku
+    godziny, naiwne now (wyjątek) i inną wartość retention.
+
+  Czy przyjmujesz?
+
+> Normalizacja numpy.integer i pd.Timestamp oraz ValueError na naiwny datetime:
+  przyjmuję.
+
+  Q5: stała GAME_METRICS_RETENTION z linkiem do kontraktu, sygnatura
+  retention_cutoff(now, retention=...), nadpisywanie przez zmienną środowiskową
+  na demo i testy, które wypisałeś: przyjmuję. Nie zgadzam się ze źródłem
+  "now".
+
+  1. "Now" nie pochodzi z /_mock/clock. Wtedy batch zależałby od mocka, a kod
+  ma być ten sam dla mocka i live. "Now" to czas danych: najnowszy observed_at,
+  jaki warstwa widzi. Dla batcha to najnowszy ts zdarzenia w Parquecie, dla
+  read_metrics najnowszy observed_at w game_metrics. Działa tak samo na mocku,
+  live i przy przyspieszonym replayu, nie potrzebuje zegara ściennego i nie
+  usunie archiwum przy starcie. Common tego nie liczy, dostaje now jako
+  parametr, ale do common/README.md dopisz tę regułę jako wymaganie dla
+  wołających, zamiast odsyłać do pytania E.
+  2. Dolna granica retencji: speed czyta z game_metrics historię do growth_24h,
+  czyli do 24 h + 20 min wstecz. retention_cutoff ma rzucić ValueError, jeśli
+  retention < 25 h, żeby nadpisanie na demo nie popsuło growth_24h. Dodaj test.
+
+  To było ostatnie pytanie. Podsumuj wszystkie ustalenia z Q1-Q5 w jednej
+  liście:
+  - moduły i sygnatury funkcji;
+  - stałe;
+  - przypadki testowe;
+  - zmiany w kontrakcie (Metric definitions) i w docs common, speed i batch,
+  które z tego wynikają.
+
+  Kodu jeszcze nie pisz.
+
+● Ustalenia Q1–Q5 dla obszaru common
+
+  Zanim podsumuję, trzy uwagi do Q5. Twoje ustalenia przyjmuję. Uwagi 1 i 2
+  wymagają decyzji, uwaga 3 tylko informuje.
+
+  1. Różne „now” to różne cutoffy. Speed zwykle wyprzedza sink do Parquetu nawet
+     o godzinę, ale gdy speed stoi, Parquet może być przed nim. Dokument common
+     wymaga dziś „the SAME cutoff” dla retencji i read_metrics, a przy czasie
+     danych z dwóch różnych źródeł tego nie da się zagwarantować. Gdy cutoff
+     batcha jest późniejszy, batch usuwa kubełki 5-min godziny, a read_metrics
+     nadal ich szuka i nie sięga po agregat. Na wykresie powstaje dziura.
+     - Propozycja: read_metrics wybiera dane dla każdej godziny osobno. Jeśli
+       godzina ma dokumenty 5-min, bierze je; jeśli nie ma, bierze
+       game_metrics_hourly. Wtedy zgodność cutoffów przestaje być potrzebna.
+       Zmienia to zasadę w common README, ale read_metrics i tak odkładasz.
+     - Ryzyko: maksimum po danych łatwo przesuwa się przez pojedyncze błędne
+       zdarzenie. Jedno zdarzenie z datą z przyszłości przesunie „now” i
+       retencja skasuje wszystko. Proponuję, żeby ingestion odrzucał ts nowsze
+       niż czas odpowiedzi API.
+  2. Gdzie zapisać regułę „now”. Reguła „now = czas danych” dotyczy batcha,
+     dashboardu, ml i strony zdrowia, czyli wielu obszarów. Zgodnie z regułą 11
+     jej miejsce to conventions.md § Time (contracts/conventions.md#time), a
+     common README tylko do niej linkuje. Zamyka to też otwarte pytanie E
+     (mockapi/README.md:211 (mockapi/README.md#L211)), więc E musi to
+     zrecenzować. Jeśli wolisz trzymać regułę tylko w common README, zrobię tak,
+     ale wtedy mockapi nadal wskazuje conventions i dokumenty się rozjadą.
+  3. Dolna granica 25 h. Wystarcza z zapasem, bo speed sięga najdalej 24 h 20
+     min wstecz, a cutoff jest jeszcze zaokrąglany w dół do pełnej godziny.
+
+  Moduły i sygnatury
+
+  src/gametrend/common/metrics.py zawiera tylko czystą logikę. Funkcje przyjmują
+  zwykłe typy Pythona i datetime ze strefą UTC.
+
+  funkcja: Observation(observed_at, players: int | None = None, visits: int |
+    None = None)
+  zachowanie: dataclass
+  ────────────────────────────────────────
+  funkcja: bucket_start(ts) -> datetime
+  zachowanie: floor(ts, 5 min); naiwny datetime daje ValueError
+  ────────────────────────────────────────
+  funkcja: hour_start(ts) -> datetime
+  zachowanie: floor(ts, 1 h)
+  ────────────────────────────────────────
+  funkcja: latest_per_bucket(observations) -> list[Observation]
+  zachowanie: jedna obserwacja na kubełek (najpóźniejsze observed_at),
+    posortowane po czasie
+  ────────────────────────────────────────
+  funkcja: visit_delta(prev_visits, curr_visits) -> int | None
+  zachowanie: funkcja pomocnicza; spadek licznika to None
+  ────────────────────────────────────────
+  funkcja: visit_deltas(buckets, previous=None, max_gap=MAX_VISIT_GAP) ->
+    list[int | None]
+  zachowanie: liczy łańcuchowo, wynik dla każdego kubełka (szczegóły niżej)
+  ────────────────────────────────────────
+  funkcja: hourly_new_visits(deltas) -> int | None
+  zachowanie: suma ważnych delt; same None dają None
+  ────────────────────────────────────────
+  funkcja: find_reference(history, target, tolerance=GROWTH_TOLERANCE) ->
+    Observation | None
+  zachowanie: szczegóły niżej
+  ────────────────────────────────────────
+  funkcja: growth(curr_players, ref_players) -> float | None
+  zachowanie: (curr − ref) / ref × 100; ref == 0 albo brak którejś wartości daje
+
+    None; curr == 0 jest poprawne
+  ────────────────────────────────────────
+  funkcja: growths(buckets, history) -> list[dict[str, float]]
+  zachowanie: dla każdego kubełka słownik z tymi kluczami growth_1h/3h/24h,
+  które
+    dało się policzyć; brakujących kluczy nie ma
+
+  Szczegóły dwóch funkcji:
+
+  - visit_deltas:
+    - kubełek bez visits dostaje None i nie przesuwa poprzednika;
+    - spadek licznika daje None;
+    - odstęp na observed_at większy niż max_gap daje None; odstęp równy max_gap
+      daje deltę (granica włącznie).
+  - find_reference:
+    - kandydatami są tylko obserwacje z players;
+    - wybierana jest obserwacja najbliższa celowi na osi observed_at, w oknie
+      ±tolerance;
+    - przy remisie wygrywa wcześniejsza.
+
+  Zasady wspólne dla funkcji z tego modułu:
+
+  - visit_deltas, growths, hourly_new_visits, find_reference i growth rzucają
+    ValueError, gdy dostaną float NaN, pd.NA albo naiwny datetime.
+  - Wołający sam łączy historię z Mongo z kubełkami mikro-batcha przez
+    latest_per_bucket i przekazuje wynik jako history.
+
+  src/gametrend/common/normalize.py zawiera jawną funkcję pomocniczą dla
+  wołających:
+
+  - to_python(value) zamienia NaN, NaT i pd.NA na None, numpy.integer na int, a
+    pd.Timestamp na datetime UTC.
+  - Pandas może być tylko tutaj. Import pandas jest leniwy, więc speed nie musi
+    go ładować.
+
+  src/gametrend/common/retention.py
+
+  - retention_cutoff(now, retention=GAME_METRICS_RETENTION) -> datetime zwraca
+    hour_start(now − retention).
+  - Rzuca ValueError, gdy now jest naiwny albo gdy retention < MIN_RETENTION.
+
+  Odłożone: read_metrics, z regułą „per godzina: 5-min, a jeśli ich brak,
+  hourly”, jeśli przyjmiesz uwagę 1.
+
+  Stałe
+
+  Wszystkie są w common. Wartości, które są już w kontrakcie, mają w kodzie
+  komentarz z linkiem do kontraktu zamiast opisu.
+
+  ┌────────────────────────┬──────────────────────────┬─────────────────────┐
+  │         stała          │         wartość          │       źródło        │
+  ├────────────────────────┼──────────────────────────┼─────────────────────┤
+  │ BUCKET                 │ 5 min                    │ kontrakt            │
+  │                        │                          │ game_metrics.ts     │
+  ├────────────────────────┼──────────────────────────┼─────────────────────┤
+  │ MAX_VISIT_GAP          │ 1 h                      │ nowe, trafi do      │
+  │                        │                          │ kontraktu           │
+  ├────────────────────────┼──────────────────────────┼─────────────────────┤
+  │ GROWTH_TOLERANCE       │ 15 min                   │ kontrakt            │
+  ├────────────────────────┼──────────────────────────┼─────────────────────┤
+  │                        │ {"growth_1h": 1h,        │                     │
+  │ GROWTH_HORIZONS        │ "growth_3h": 3h,         │ kontrakt            │
+  │                        │ "growth_24h": 24h}       │                     │
+  ├────────────────────────┼──────────────────────────┼─────────────────────┤
+  │ GAME_METRICS_RETENTION │ 14 dni                   │ kontrakt            │
+  ├────────────────────────┼──────────────────────────┼─────────────────────┤
+  │                        │                          │ nowe: zasięg        │
+  │ MIN_RETENTION          │ 25 h                     │ growth_24h z        │
+  │                        │                          │ zapasem             │
+  └────────────────────────┴──────────────────────────┴─────────────────────┘
+
+  Przypadki testowe (tests/common/, bez sieci i bez Sparka)
+
+  Kubełki:
+  - bucket_start: dokładnie na granicy kubełka, 1 µs przed granicą, przejście
+    przez godzinę i przez dobę, naiwny datetime daje ValueError.
+  - latest_per_bucket: dwie obserwacje w kubełku (wygrywa późniejsza), wejście w
+    złej kolejności, duplikat z tym samym observed_at (wynik deterministyczny),
+    kubełek z samymi głosami.
+
+  visit_deltas:
+  - zwykły ciąg;
+  - pierwszy kubełek z previous i bez previous;
+  - reset licznika;
+  - delta 0;
+  - kubełek bez visits: dostaje None i nie przesuwa poprzednika;
+  - odstęp 1 h, 1 h + 1 ms i 1 h − 1 ms;
+  - visits powyżej 2^31;
+  - reset między dwiema obserwacjami jednego kubełka (po latest_per_bucket);
+  - NaN albo pd.NA na wejściu daje ValueError.
+
+  hourly_new_visits:
+  - same None dają None;
+  - delty 0 dają 0;
+  - mieszanka None i delt daje sumę ważnych delt;
+  - pusta lista daje None.
+
+  Zgodność speed i batch:
+  - Ten sam ciąg liczony w kawałkach (łańcuchowo, z previous z poprzedniego
+    kawałka) i liczony w całości daje identyczne delty i identyczną sumę
+    godzinową.
+  - Delta należy do godziny późniejszego kubełka.
+
+  Growth:
+  - find_reference: kandydat dokładnie na ±15 min (wchodzi), na 15 min + 1 ms
+    (odpada), remis (wygrywa wcześniejsza), kandydat bez players (pominięty),
+    pusta historia.
+  - growth: ref == 0, curr == 0 (wynik −100), brak ref, zwykły procent.
+  - growths: referencja tylko w mikro-batchu, tylko w historii z Mongo, oraz w
+    obu naraz (wygrywa nowsza wersja kubełka). Brakujące klucze są nieobecne, a
+    nie None.
+
+  to_python: NaN, NaT, pd.NA, numpy.int64, pd.Timestamp z UTC, kolumna Int64 z
+  brakami.
+
+  retention_cutoff: cutoff dokładnie na pełnej godzinie, now w środku godziny,
+  naiwne now, inne retention, retention równe 25 h (działa) i 25 h − 1 s
+  (ValueError).
+
+  Zmiany w dokumentacji
+
+  Kontrakt, w tym samym PR co kod (reguła 1; review od właścicieli speed i
+  batch, dashboard jako czytelnik):
+
+  - new_visits w Metric definitions
+    (contracts/mongodb-collections.md#metric-definitions):
+    - liczone na kubełkach 5-min po deduplikacji (najpóźniejsze observed_at);
+    - poprzednik to najbliższy wcześniejszy kubełek z visits;
+    - odstęp na observed_at większy niż 1 h (granica włącznie) daje nieobecną
+      deltę;
+    - delta należy do godziny późniejszego kubełka;
+    - w live możliwe zawyżenie przy spóźnionych zdarzeniach; batch jest
+      autorytatywny. Na mocku zdarza się to tylko przy replayu albo restarcie,
+      bo kluczem w Kafce jest id gry.
+  - Growth w Metric definitions: oś observed_at; kandydaci tylko z players; przy
+    remisie wcześniejsza obserwacja; wzór (curr − ref) / ref × 100.
+  - game_metrics_hourly.new_visits
+    (contracts/mongodb-collections.md#game_metrics_hourly): pole nieobecne, gdy
+    godzina nie ma żadnej ważnej delty.
+  - conventions.md § Time (contracts/conventions.md#time): „now = czas danych”,
+    jeśli przyjmiesz uwagę 2. Wymaga review E i wszystkich właścicieli.
+
+  Dokumenty obszarów, po potwierdzeniu, że kod działa (reguła 4):
+
+  - common/README.md:
+    - status: in-progress przy starcie;
+    - Design: sygnatury, stałe, zasady ValueError i to_python;
+    - wymaganie dla wołających: „now” to czas danych, przekazywany jako parametr
+      (albo link do conventions);
+    - zasada read_metrics zmieniona na wybór per godzina, jeśli przyjmiesz uwagę
+      1;
+    - Code map i Tests.
+  - speed/README.md, Scoring (sekcja właściciela speed):
+    - delty łańcuchowo w mikro-batchu;
+    - previous z ts ∈ [first_ts − 1h − 5min, first_ts);
+    - okna historii do growth po ts ([first_obs − h − 20min, last_obs − h +
+      15min]) jednym zapytaniem $or z projekcją;
+    - łączenie historii przez latest_per_bucket;
+    - wywołanie to_python;
+    - spóźnione zdarzenia jako znane ograniczenie.
+  - batch/README.md, Hourly sequence (sekcja właściciela batch):
+    - Parquet z [H − 1h, H + 1h) po czasie obserwacji;
+    - applyInPandas z nullable dtypes (Int64, timestamp UTC) i wywołaniem
+      to_python;
+    - hourly_new_visits zamiast F.sum;
+    - „now” = najnowszy ts w Parquecie;
+    - retencja nadpisywalna zmienną środowiskową z minimum 25 h.
+  - .env.example i RUNNING.md: zmienna retencji, gdy batch ją doda.
+  - mockapi/README.md, Open questions: pytanie z linii 211 do zamknięcia przez E
+    (link do conventions).
+
+  Otwarte
+
+  1. Uwaga 1: zasada per godzina w read_metrics czy wymaganie zgodnych cutoffów?
+  2. Uwaga 2: reguła „now” w conventions czy tylko w common README?
+  3. Duplikaty z tym samym observed_at i różnymi wartościami: wystarczy wynik
+     deterministyczny, np. pierwszy w kolejności wejścia? W speed odpowiada to
+     temu, że wygrywa zdarzenie, które przyszło pierwsze.
+
+  Gdy odpowiesz na te trzy punkty, mamy wspólne rozumienie i mogę przejść do
+  kodu.
+
+> Uwaga 1: przyjmuję. read_metrics wybiera dane per godzina: jeśli godzina ma
+  dokumenty 5-min, bierze je, a jeśli nie ma, bierze game_metrics_hourly. Zmień
+  tę zasadę w common README, ale samo read_metrics nadal odkładamy.
+  Ochronę przed ts z przyszłości przyjmuję, ale to ingestion, nie common.
+  Zrobię to osobnym zadaniem: odrzucanie zdarzeń z ts późniejszym niż
+  X-Mock-Time, czyli to samo kryterium, którego używa mockapi check. Dopisz to
+  tylko jako założenie w regule "now".
+
+  Uwaga 2: reguła "now" trafia do conventions.md § Time, a common README tylko
+  do niej linkuje. Pytanie z mockapi/README.md:211 zamknij linkiem do tej
+  reguły. Recenzja E w PR.
+
+  Uwaga 3: "pierwszy w kolejności wejścia" nie jest deterministyczny w batchu,
+  bo Spark nie gwarantuje kolejności wierszy z Parquetu. Ten sam observed_at
+  dla tej samej gry oznacza w praktyce tę samą odpowiedź API, a ingestion
+  odrzuca powtórki. Zrób remis rozstrzygany po wartościach, niezależnie od
+  kolejności: np. najpierw players, potem visits, porównanie z None jako
+  najmniejszym. Speed tego nie odtworzy, bo jego strażnik w Mongo przepuszcza
+  tylko ściśle nowsze observed_at. Akceptuję ten rozjazd jako teoretyczny i
+  dopisz go do znanych ograniczeń.
+  -- przejdz do implementacji
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Wszystkie decyzje są podjęte, więc przechodzę do kodu; pandas nie jest
+  zależnością projektu, dlatego to_python rozpoznaje typy pandas/numpy bez
+  importu, a testy wymagające pandas użyją importorskip. · summary
+
+● Write(src\gametrend\common\__init__.py)
+  ⎿  Wrote 1 line to src\gametrend\common\__init__.py
+      1 """Code that several areas must compute identically. Design: arch
+        itecture/common/README.md."""
+
+● Write(tests\common\__init__.py)
+  ⎿  Wrote 1 line to tests\common\__init__.py
+      1 (No content)
+
+● Write(src\gametrend\common\metrics.py)
+  ⎿  Wrote 232 lines to src\gametrend\common\metrics.py
+      1 """Metric functions shared by speed and batch: 5-minute buckets,
+        new_visits, growth.
+      2
+      3 Semantics: architecture/contracts/mongodb-collections.md#metric-d
+        efinitions.
+      4 Design and rules: architecture/common/README.md.
+      5
+      6 Pure functions on plain Python values. Input from pandas/numpy go
+        es through
+      7 `gametrend.common.normalize` first; anything else (NaN, pd.NA, nu
+     … +226 lines (~9 KB) (ctrl+o to expand)
+
+● Write(src\gametrend\common\normalize.py)
+  ⎿  Wrote 42 lines to src\gametrend\common\normalize.py
+       1 """Explicit conversion of pandas/numpy values to plain Python va
+         lues for the metric functions.
+       2
+       3 The metric functions reject NaN, pd.NA and numpy scalars; caller
+         s that read pandas
+       4 (batch applyInPandas) or other loose sources call these first. p
+         andas and numpy are
+       5 recognised without being imported, so speed does not need them.
+       6 """
+       7
+     … +35 lines (ctrl+o to expand)
+
+● Write(src\gametrend\common\retention.py)
+  ⎿  Wrote 23 lines to src\gametrend\common\retention.py
+      1 """Retention cutoff of game_metrics, shared by batch retention an
+        d history reads.
+      2
+      3 Retention value: architecture/contracts/mongodb-collections.md (g
+        ame_metrics).
+      4 Where "now" comes from: architecture/contracts/conventions.md#tim
+        e.
+      5 """
+      6
+      7 from datetime import datetime, timedelta
+     … +16 lines (ctrl+o to expand)
+
+● Teraz testy.
+
+● Write(tests\common\test_metrics.py)
+  ⎿  Wrote 251 lines to tests\common\test_metrics.py
+       1 from datetime import datetime, timedelta, timezone
+       2
+       3 import pytest
+       4
+       5 from gametrend.common.metrics import (
+       6     Observation,
+       7     bucket_start,
+       8     find_reference,
+       9     growth,
+      10     growths,
+     … +241 lines (ctrl+o to expand)
+
+● Write(tests\common\test_normalize.py)
+  ⎿  Wrote 51 lines to tests\common\test_normalize.py
+      1 from datetime import datetime, timezone
+      2
+      3 import pytest
+      4
+      5 from gametrend.common.metrics import Observation, visit_deltas
+      6 from gametrend.common.normalize import to_observation, to_python
+      7
+      8 UTC = timezone.utc
+      9
+     … +42 lines (ctrl+o to expand)
+
+● Write(tests\common\test_retention.py)  ⎿  Wrote 36 lines to tests\common\test_retention.py
+       1 from datetime import datetime, timedelta, timezone
+       2
+       3 import pytest
+       4
+       5 from gametrend.common.retention import GAME_METRICS_RETENTION, M
+         IN_RETENTION, retention_cutoff
+       6
+       7 UTC = timezone.utc
+       8
+       9
+     … +27 lines (ctrl+o to expand)
+
+● Update(tests\common\test_metrics.py)
+  ⎿  Added 4 lines, removed 3 lines
+      171      previous = None
+      172      for start in range(0, len(buckets), 3):
+      173          chunk = buckets[start : start + 3]
+      174 -        chunked += visit_deltas(chunk, previous=last_with_visi
+          -ts(chunk) and previous or previous)                           
+      174 +        chunked += visit_deltas(chunk, previous=previous)     
+      175          previous = last_with_visits(chunk) or previous
+      176      assert chunked == whole
+      177 +    assert whole == [None, 20, None, 30, None, 20, 0, 15, None
+          +, 35, 15, 205, 10, 10]                                        
+      178  
+      179      # hourly sums: a delta belongs to the hour of its bucket
+      180      by_hour: dict = {}
+      181      for b, d in zip(buckets, whole):
+      182          by_hour.setdefault(hour_start(b.observed_at), []).appe
+           nd(d)
+      182 -    assert hourly_new_visits(by_hour[t(10)]) == 20            
+      183 -    assert hourly_new_visits(by_hour[t(11)]) == 20 + 15 + 35 +
+          - 15 + 10 + 10                                                 
+      183 +    assert hourly_new_visits(by_hour[t(10)]) == 50            
+      184 +    assert hourly_new_visits(by_hour[t(11)]) == 310           
+      185  
+      186  
+      187  # --- hourly sum ---------------------------------------------
+           ---------------
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Testy, które wymagają pandas, zostały pominięte, bo pandas nie ma w projekcie.
+  Uruchamiam je z tymczasowo dodanym pandas, bez zmiany pyproject.toml.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Wszystkie 42 testy przechodzą. Teraz zmiany w kontraktach i dokumentacji, o
+  które prosiłeś.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Update(architecture\mockapi\README.md)
+  ⎿  Added 1 line, removed 1 line
+      208  
+      209  ## Open questions
+      210  
+      211 -- Replay clock as "now" for every service (retention cutoff, M
+          -L evaluation, health page, daily jobs): with original dates a 
+          -wall-clock "now" would expire all replayed data at once. Needs
+          - a line in [conventions](../contracts/conventions.md#time). Ow
+          -ner E with all owners.                                        
+      211 +- Resolved: "now" for every service (retention cutoff, ML eval
+          +uation, health page, daily jobs) is data time, not the replay 
+          +clock or the wall clock; see [conventions § Time](../contracts
+          +/conventions.md#time).                                        
+      212  - Re-runs and producer restarts send exact duplicate events; t
+           he append-only Parquet dataset needs deduplication by `(platfo
+           rm, id, kind, ts)`, and for `sort` events also `country` and `
+           sort` ([kafka-topics](../contracts/kafka-topics.md#robloxsnaps
+           hots)). Owner C ([batch](../batch/README.md)).
+      213  - Producers take IDs from `/_mock/ids` now and from [`tracked_
+           games`](../contracts/mongodb-collections.md#tracked_games) onc
+           e batch builds it. Owner A with C.
+      214  - Move the raw record format to `contracts/raw-archive.md` (th
+           e mock is its first reader). Owner E.
+
+● Update(architecture\contracts\conventions.md)
+  ⎿  Added 2 lines
+      17  - In MongoDB: BSON `Date`, never strings. Date-only values are 
+          stored as `00:00 UTC` of that day.
+      18  - `ts` in an event is the producer's **observation time**, kept
+           unchanged across retries and replays.
+      19  - Processing logic takes time from event timestamps or an injec
+          ted clock, never from the wall clock (AGENTS.md rule 8).
+      20 +- **"Now" is data time:** where a job needs "now" (retention cu
+         +toff, history reads, evaluation windows, health pages), it uses
+         + the latest observation time it can see in its own input, e.g. 
+         +the latest event `ts` in Parquet for batch, the latest `observe
+         +d_at` in `game_metrics` for history reads. Never the wall clock
+         + and never the mock's replay clock, so the same code works on t
+         +he mock, on the live APIs and in an accelerated replay. Logic r
+         +eceives "now" as a parameter.                                  
+      21 +- This assumes no event carries a `ts` later than the moment it
+         + was fetched: ingestion rejects such events (the same criterion
+         + as the mock's check, `ts <= X-Mock-Time`), because one future 
+         +`ts` would move "now" and with it every cutoff.                
+      22  
+      23  ## Missing values
+      24  
+
+● Update(architecture\contracts\mongodb-collections.md)
+  ⎿  Added 1 line, removed 1 line
+      53  | `hour_ts` | Date | start of the UTC hour |
+      54  | `players` | int | last player observation of the hour |
+      55  | `peak_players` | int | max player observation of the hour |
+      56 -| `new_visits` | int | sum of valid visit deltas in the hour (R
+         -oblox) |                                                       
+      56 +| `new_visits` | int | sum of the valid visit deltas of the 5-m
+         +inute buckets of the hour, see [metric definitions](#metric-def
+         +initions); absent when the hour has no valid delta (Roblox) |  
+      57  | `updated` | Date | last `updated` value of the hour (Roblox) 
+          |
+      58  | `up`, `down` | Long | last non-null vote observation of the h
+          our (Roblox) |
+      59  
+
+● Update(architecture\contracts\mongodb-collections.md)
+  ⎿  Added 4 lines, removed 2 lines
+      167  
+      168  Semantics of derived fields. Speed and batch must compute them
+            identically (shared code in [common](../common/README.md)).
+      169  
+      170 -- **Growth** (`growth_1h`, `growth_3h`, `growth_24h`): percent
+          -age change of actual player observations versus the observatio
+          -n 1 h / 3 h / 24 h earlier, with at most 15 minutes of lookup 
+          -tolerance around the historical reference. Absent when the den
+          -ominator is zero or either observation is missing. A latest pl
+          -ayer count of zero is valid.                                  
+      171 -- **`new_visits`**: nonnegative difference between consecutive
+          - cumulative visit observations. If the counter decreases, trea
+          -t it as a reset and leave the delta absent; never negative, ne
+          -ver a sum of cumulative counters.                             
+      170 +- **Observations** are taken per 5-minute bucket: of several o
+          +bservations of a game in one bucket, the one with the latest `
+          +observed_at` counts. Equal `observed_at` is decided by the val
+          +ues (higher `players`, then higher `visits`, a missing value l
+          +owest), never by arrival order.                               
+      171 +- **Growth** (`growth_1h`, `growth_3h`, `growth_24h`): `(curre
+          +nt - reference) / reference * 100`, where the reference is the
+          + observation with `players` whose `observed_at` is nearest to 
+          +the current `observed_at` minus 1 h / 3 h / 24 h, at most 15 m
+          +inutes away (the boundary included; a tie goes to the earlier 
+          +observation). Absent when the reference is zero or either obse
+          +rvation is missing. A latest player count of zero is valid (-1
+          +00).                                                          
+      172 +- **`new_visits`**: nonnegative difference between the `visits
+          +` of a bucket and of its predecessor, the nearest earlier buck
+          +et with `visits`. Absent when the counter decreased (a reset),
+          + when there is no predecessor, or when the predecessor is more
+          + than 1 hour older on `observed_at` (exactly 1 hour still coun
+          +ts). Never negative, never a sum of cumulative counters. A del
+          +ta belongs to the hour of its (later) bucket.                 
+      173 +- **Known limitation (`new_visits` live):** speed computes del
+          +tas in arrival order. A bucket that arrives after a later buck
+          +et of the same game (replay, restart; events of one game share
+          + a Kafka partition, so this does not happen in normal operatio
+          +n) makes the live value too high, and observations with equal 
+          +`observed_at` are resolved by arrival order in speed. The hour
+          +ly value from batch is authoritative.                         
+      174  - **Trend score** (Roblox): `actual_players / max(1, exp(predi
+           cted_log1p_players) - 1)`, with the prediction from the `expec
+           ted_players` model. Above/below 1 means above/below expected a
+           ctivity, not rising/falling; growth gives direction. Steam gam
+           es have no trend score.
+      175  - **Projection**: `projection_3h` of the latest 5-minute docum
+           ent.
+      176  - **Saturation**: the number of matched Roblox games of a Stea
+           m game and their total latest players (see [dashboard](../dash
+           board/README.md#matched-games)).
+
+● Update(architecture\common\README.md)
+  ⎿  Added 2 lines, removed 2 lines
+      12  
+      13  | module | status | notes |
+      14  |---|---|---|
+      15 -| metric functions (bucket, growth, `new_visits`) | planned | u
+         -sed by speed and batch |                                       
+      15 +| metric functions (bucket, growth, `new_visits`) | in-progress
+         + | used by speed and batch |                                   
+      16  | history read (`read_metrics`) | planned | used by dashboard (
+          and ml if needed) |
+      17 -| retention cutoff | planned | used by batch retention and hist
+         -ory read |                                                     
+      17 +| retention cutoff | in-progress | used by batch retention and 
+         +history read |                                                 
+      18  
+      19  ## Inputs
+      20  
+
+● Update(architecture\common\README.md)
+  ⎿  Added 4 lines, removed 3 lines
+      26  
+      27  ## Design / rules
+      28  
+      29 -- Metric functions implement the [metric definitions](../contra
+         -cts/mongodb-collections.md#metric-definitions) exactly; speed a
+         -nd batch call the same functions, so live and hourly numbers ag
+         -ree.                                                           
+      30 -- History reads go through one function, planned as `read_metri
+         -cs(platform, id, from, to)`: 5-minute documents from `game_metr
+         -ics` after the retention cutoff (plus any kept older 5-minute d
+         -ocuments of hours without an aggregate), and `game_metrics_hour
+         -ly` for older hours.                                           
+      31 -- The history read and the batch retention job use the SAME cut
+         -off: start of the UTC hour of now minus the [`game_metrics` ret
+         -ention](../contracts/mongodb-collections.md), where "now" is pa
+         -ssed in (no wall clock in logic).                              
+      29 +- Metric functions implement the [metric definitions](../contra
+         +cts/mongodb-collections.md#metric-definitions) exactly; speed a
+         +nd batch call the same functions on sequences of 5-minute bucke
+         +ts of one game, so live and hourly numbers agree.              
+      30 +- Metric functions take plain Python values (`int | None`, time
+         +zone-aware UTC `datetime`) and raise `ValueError` on NaN, `pd.N
+         +A`, numpy scalars or naive datetimes. Callers reading pandas or
+         + other loose sources convert explicitly with the normalisation 
+         +helper first; a batch error must fail loudly, never write NaN. 
+      31 +- History reads go through one function, planned as `read_metri
+         +cs(platform, id, from, to)`, choosing per UTC hour: the hour's 
+         +5-minute documents from `game_metrics` if it has any, otherwise
+         + its `game_metrics_hourly` document. This does not depend on th
+         +e history read and the batch retention job computing the same c
+         +utoff.                                                         
+      32 +- Retention cutoff: start of the UTC hour of "now" minus the [`
+         +game_metrics` retention](../contracts/mongodb-collections.md). 
+         +"Now" is data time, passed in by the caller ([conventions § Tim
+         +e](../contracts/conventions.md#time)). The retention can be ove
+         +rridden (e.g. shorter for the demo) but never below 25 h, becau
+         +se speed reads `game_metrics` back 24 h + 20 min for `growth_24
+         +h`.                                                            
+      33  - Function signatures are free for the owner to design; documen
+          t them in the code map once implemented.
+      34  
+      35  ## Code map
+
+● Update(architecture\README.md)
+  ⎿  Added 1 line, removed 1 line
+      60  | [matching/README.md](matching/README.md) | daily Steam -> Rob
+          lox clone matching | planned |
+      61  | [ml/README.md](ml/README.md) | expected-players and +3 h proj
+          ection models | planned |
+      62  | [dashboard/README.md](dashboard/README.md) | Streamlit dashbo
+          ard | planned |
+      63 -| [common/README.md](common/README.md) | shared metric logic an
+         -d history reads | planned |                                    
+      63 +| [common/README.md](common/README.md) | shared metric logic an
+         +d history reads | in-progress |                                
+      64  | [infra/README.md](infra/README.md) | docker compose, Kafka, M
+          ongoDB, Spark image and deployment, volumes, memory limits | in
+          -progress |
+      65  | [demo/README.md](demo/README.md) | accelerated data for the p
+          resentation | planned |
+      66  | [collector/README.md](collector/README.md) | raw API archive 
+          for replay (supporting tool, not part of the Lambda flow) | in-
+          progress |
+
+● Obszar common jest zaimplementowany i wszystkie 42 testy przechodzą (z
+  pandas). Bez pandas 3 testy są pomijane, bo pandas nie jest jeszcze
+  zależnością projektu.
+
+  Kod w src/gametrend/common/:
+  - metrics.py (src/gametrend/common/metrics.py):
+    - typ Observation i funkcje bucket_start, hour_start, latest_per_bucket,
+      last_with_visits, visit_delta, visit_deltas, hourly_new_visits, growth,
+      find_reference, growths;
+    - stałe BUCKET, MAX_VISIT_GAP, GROWTH_TOLERANCE, GROWTH_HORIZONS.
+  - normalize.py (src/gametrend/common/normalize.py): to_python i
+    to_observation. Rozpoznają typy pandas i numpy bez importowania tych
+    bibliotek, więc speed nie musi ich mieć.
+  - retention.py (src/gametrend/common/retention.py): retention_cutoff oraz
+    stałe GAME_METRICS_RETENTION i MIN_RETENTION.
+
+  Różnice względem ustaleń z Q1–Q5:
+  - last_with_visits(buckets) to dodatkowa funkcja pomocnicza. Batch bierze nią
+    poprzednika z godziny H−1h, a speed może jej użyć między mikro-batchami.
+  - find_reference i growths szukają referencji przez wyszukiwanie binarne, a
+    nie przeglądając całą historię. Przy 1500 grach i przyspieszonym replayu
+    przeglądanie całej historii byłoby za wolne w czystym Pythonie.
+  - Test test_chunked_equals_whole_sequence sprawdza to, na czym zależało Ci
+    najbardziej. Ten sam ciąg liczony kawałkami, tak jak speed, i liczony w
+    całości, tak jak batch, daje identyczne delty i sumy godzinowe. W ciągu są
+    reset, kubełki bez visits i przejście przez pełną godzinę.
+
+  Dokumentacja zmieniona teraz (kontrakt musi być w tym samym PR co kod):
+  - mongodb-collections.md (architecture/contracts/mongodb-collections.md):
+    definicje w Metric definitions (obserwacje per kubełek, growth, new_visits),
+    znane ograniczenie i opis game_metrics_hourly.new_visits. Review:
+    właściciele speed, batch i dashboard.
+  - conventions.md § Time (architecture/contracts/conventions.md#time): reguła
+    „now = czas danych” razem z założeniem o odrzucaniu ts z przyszłości przez
+    ingestion. Review: E i wszyscy właściciele.
+  - mockapi/README.md (architecture/mockapi/README.md): pytanie o „now”
+    zamknięte linkiem do tej reguły.
+  - common/README.md (architecture/common/README.md): status in-progress, nowe
+    zasady (typy i ValueError, read_metrics wybierające dane per godzina, cutoff
+    z minimum 25 h). W indeksie (architecture/README.md) common też ma teraz
+    in-progress.
+
+  Do zrobienia przez Ciebie:
+  - Gałąź: zmiany leżą na feat/ingestion razem z niezacommitowanymi zmianami
+    ingestion. Według workflow common powinien iść na osobnej gałęzi z main, np.
+    common/metric-functions. Nie ruszałem gita.
+  - pandas: dodaj go do grupy dev, żeby testy normalizacji nie były pomijane: uv
+    add --group dev pandas. Batch i tak będzie potrzebował pandas i pyarrow w
+    obrazie Sparka do applyInPandas.
+
+  Dokumentacja do aktualizacji po potwierdzeniu, że kod działa:
+  - common/README.md: Code map, Tests, status implemented.
+  - speed/README.md § Scoring: delty liczone łańcuchowo w mikro-batchu, okno
+    szukania poprzednika [first_ts − 1h − 5min, first_ts), okna historii do
+    growth po ts w jednym zapytaniu $or z projekcją, łączenie historii przez
+    latest_per_bucket, wywołanie to_python.
+  - batch/README.md § Hourly sequence: Parquet z [H−1h, H+1h), nullable dtypes,
+    hourly_new_visits zamiast F.sum, „now” = najnowszy ts w Parquecie, retencja
+    ze zmiennej środowiskowej (do tego .env.example i RUNNING.md
+    (architecture/RUNNING.md)).
+
+  Daj znać, gdy potwierdzisz, że kod działa, to uzupełnię te dokumenty.
+
+> Zweryfikowałem kod
+  Do poprawy:
+  1. pandas i pyarrow mają być zależnościami. Batch używa applyInPandas, więc
+  muszą być w obrazie Sparka (extra spark), a pandas także w grupie dev, żeby
+  testy normalize nie były pomijane na hoście. Podaj mi komendy uv add, odpalę
+  je sam, i przypomnij o przebudowie obrazu.
+  2. conventions.md stwierdza, że ingestion odrzuca zdarzenia z ts późniejszym
+  niż X-Mock-Time, a ingestion tego nie robi. Dodaj to w
+  src/gametrend/ingestion: w trybie mock, jeśli ts zdarzenia jest późniejszy
+  niż nagłówek X-Mock-Time odpowiedzi, z której pochodzi, zdarzenie jest
+  odrzucane i liczone jako dropped. W trybie real nic się nie zmienia, bo tam
+  ts to czas zapytania. Jedna czysta funkcja i testy w tests/ingestion/.
+     Po tym podaj komendę do testów i się zatrzymaj.
+
+  Ran 5 shell commands (ctrl+o to expand)
+
+● Dodaję odrzucanie zdarzeń z ts późniejszym niż X-Mock-Time w ingestion; format
+  nagłówka (ISO z Z) potwierdziłem w mocku. · summary
+
+● Update(src\gametrend\ingestion\validate.py)
+  ⎿  Added 23 lines
+      44  }
+      45  
+      46  
+      47 +def _parse_utc(value) -> datetime | None:                      
+      48 +    if not isinstance(value, str) or not value:                
+      49 +        return None                                            
+      50 +    try:                                                       
+      51 +        ts = datetime.fromisoformat(value.replace("Z", "+00:00"
+         +))                                                             
+      52 +    except ValueError:                                         
+      53 +        return None                                            
+      54 +    return ts if ts.tzinfo is not None else ts.replace(tzinfo=t
+         +imezone.utc)                                                   
+      55 +                                                               
+      56 +                                                               
+      57 +def after_mock_time(ts: str, mock_time: str | None) -> bool:   
+      58 +    """True if the event time `ts` is later than the mock's rep
+         +lay time of its answer (`X-Mock-Time`).                        
+      59 +                                                               
+      60 +    Such an event is dropped: one future `ts` would move every 
+         +data-time "now" (contracts/conventions.md, Time).              
+      61 +    Without a readable header nothing can be judged, so the eve
+         +nt is kept.                                                    
+      62 +    """                                                        
+      63 +    limit = _parse_utc(mock_time)                              
+      64 +    event_ts = _parse_utc(ts)                                  
+      65 +    if limit is None or event_ts is None:                      
+      66 +        return False                                           
+      67 +    return event_ts > limit                                    
+      68 +                                                               
+      69 +                                                               
+      70  def is_valid(platform: str, event: dict) -> bool:
+      71      """True if the event has exactly the contract's fields, eve
+          ry required one, all with the right type."""
+      72      schema = SCHEMA.get((platform, event.get("kind")))
+
+● Update(src\gametrend\ingestion\validate.py)
+  ⎿  Added 1 line
+       4  """
+       5  
+       6  import re
+       7 +from datetime import datetime, timezone                        
+       8  
+       9  ISO_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d
+          {3}Z$")
+      10  DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+● Update(src\gametrend\ingestion\runner.py)
+  ⎿  Added 1 line, removed 1 line
+      20  from .state import MetaTracker, RepeatFilter
+      21  from .stats import Stats, format_counts
+      22  from .schedule import Round, spacing
+      23 -from .validate import is_valid                                 
+      23 +from .validate import after_mock_time, is_valid                
+      24  
+      25  log = logging.getLogger(__name__)
+      26  
+
+● Update(src\gametrend\ingestion\runner.py)
+  ⎿  Added 15 lines, removed 2 lines
+      58          """Event time: the request time on the real APIs, `_moc
+          k.observed_at` (None here) in mock mode."""
+      59          return None if self.settings.mode == "mock" else utc_is
+          o(res.requested_at)
+      60  
+      61 -    def emit(self, feed: str, parsed: events.Parsed, check_repe
+         -ats: bool = True) -> int:                                      
+      62 -        """Send the valid, new events of parsed observations; r
+         -eturns the number of events handed to the sink."""             
+      61 +    def mock_time(self, res: Result) -> str | None:            
+      62 +        """`X-Mock-Time` of a mock answer (the latest allowed e
+         +vent time); None on the real APIs."""                          
+      63 +        if self.settings.mode != "mock":                       
+      64 +            return None                                        
+      65 +        return res.headers.get("X-Mock-Time") or res.headers.ge
+         +t("x-mock-time")                                               
+      66 +                                                               
+      67 +    def emit(self, feed: str, parsed: events.Parsed, check_repe
+         +ats: bool = True,                                              
+      68 +             mock_time: str | None = None) -> int:             
+      69 +        """Send the valid, new events of parsed observations; r
+         +eturns the number of events handed to the sink.                
+      70 +                                                               
+      71 +        `mock_time`: events with a later `ts` are dropped and c
+         +ounted (mock mode only, see `after_mock_time`).                
+      72 +        """                                                    
+      73          platform = PLATFORM[feed]
+      74          topic = config.TOPIC[platform]
+      75          self.stats.add(feed, "dropped", parsed.dropped)
+      76          sent = 0
+      77          for obs in parsed.observations:
+      78 +            if after_mock_time(obs.ts, mock_time):             
+      79 +                self.stats.add(feed, "dropped", len(obs.events)
+         +)                                                              
+      80 +                continue                                       
+      81              if check_repeats and not self.repeats.is_new(obs.ke
+          y, obs.ts):
+      82                  continue  # repeated observation: no event, not
+           counted
+      83              for event in obs.events:
+
+● Update(src\gametrend\ingestion\runner.py)
+  ⎿  Added 1 line, removed 1 line
+      159                  parsed = events.parse_roblox_votes(res.body, t
+           s)
+      160              else:
+      161                  parsed = events.parse_steam_players(res.body, 
+           ids[0], ts)
+      162 -            self.emit(feed, parsed)                           
+      162 +            self.emit(feed, parsed, mock_time=self.mock_time(r
+          +es))                                                          
+      163          # not_found (unknown ID, Steam game without stats): no
+            event, not an error
+      164  
+      165      def sorts_cycle(self, country: str) -> None:
+
+● Update(src\gametrend\ingestion\runner.py)
+  ⎿  Added 1 line, removed 1 line
+      166          """All pages of the explore sorts of one country; skip
+           ped when its first page was already sent."""
+      167          feed = "roblox_sorts"
+      168          token, page, attempts, restarted, first_ts = "", 0, 0,
+            False, None
+      169 -        parsed_pages: list[events.Parsed] = []                
+      169 +        parsed_pages: list[tuple[events.Parsed, str | None]] =
+          + []                                                           
+      170          while page < config.SORTS_MAX_PAGES and not self.stop.
+           is_set():
+      171              params = {"sessionId": self._session_id, "device":
+            "computer", "country": country}
+      172              if token:
+
+● Update(src\gametrend\ingestion\runner.py)
+  ⎿  Added 1 line, removed 1 line
+      197                  first_ts = parsed.observations[0].ts if parsed
+           .observations else None
+      198                  if first_ts is not None and self.repeats.seen(
+           (feed, country), first_ts):
+      199                      return  # this cycle was already sent
+      200 -            parsed_pages.append(parsed)                       
+      200 +            parsed_pages.append((parsed, self.mock_time(res)))
+      201              page += 1
+      202              token = res.body.get("nextSortsPageToken") or ""
+      203              if not token:
+● Update(src\gametrend\ingestion\runner.py)
+  ⎿  Added 2 lines, removed 2 lines
+      202              token = res.body.get("nextSortsPageToken") or ""
+      203              if not token:
+      204                  break
+      205 -        for parsed in parsed_pages:                           
+      206 -            self.emit(feed, parsed, check_repeats=False)      
+      205 +        for parsed, mock_time in parsed_pages:                
+      206 +            self.emit(feed, parsed, check_repeats=False, mock_
+          +time=mock_time)                                               
+      207          if first_ts is not None:
+      208              self.repeats.remember((feed, country), first_ts)
+      209  
+
+● Update(src\gametrend\ingestion\runner.py)
+  ⎿  Added 2 lines, removed 1 line
+      226              if outcome == "not_found":
+      227                  continue
+      228              if outcome == "ok":
+      229 -                self.emit(feed, events.parse_steam_appdetails(
+          -res.body, appid, self.request_ts(res)))                       
+      229 +                self.emit(feed, events.parse_steam_appdetails(
+          +res.body, appid, self.request_ts(res)),                       
+      230 +                          mock_time=self.mock_time(res))      
+      231              else:
+      232                  self.stats.add(feed, "dropped")
+      233              with self._lock:
+
+● Kod gotowy, dopisuję testy: dla czystej funkcji i dla runnera (tryb mock i
+  real).
+
+● Bash(cd "." && cat
+      >> tests/ingestion/test_validate_state_schedule.py <<'EOF'…)
+  ⎿  Updated tests\ingestion\test_runner.py (+43 -0)
+      189      PrintSink(out).send("steam.players", {"kind": "players", "
+           id": 1}, flags.append)
+      190      topic, payload = out.getvalue().rstrip("\n").split("\t")
+      191      assert topic == "steam.players" and json.loads(payload) ==
+            {"kind": "players", "id": 1} and flags == [True]
+      192 +                                                              
+      193 +                                                              
+      194 +# ------------------------------------------------------------
+          +------ events later than X-Mock-Time                          
+      195 +                                                              
+      196 +                                                              
+      197 +def with_mock_time(body, mock_time):                          
+      198 +    return Result(200, body, {"X-Mock-Time": mock_time})      
+      199 +                                                              
+      200 +                                                              
+      201 +def test_events_later_than_mock_time_are_dropped_and_counted()
+          +:                                                             
+      202 +    p, client, sink = make()                                  
+      203 +    items = load("roblox_games")["data"][:2]                  
+      204 +    body = {"data": [mocked(items[0], OBS1), mocked(items[1], 
+          +OBS2)]}                                                       
+      205 +    client.script("roblox_games", with_mock_time(body, OBS1)) 
+          + # OBS2 lies after the replay time                            
+      206 +    p.poll_batch("roblox_games", [1, 2])                      
+      207 +    assert {e["ts"] for _, e in sink.sent} == {OBS1}          
+      208 +    assert sink.kinds() == ["game", "meta"]                   
+      209 +    assert p.stats.take()["roblox_games"]["dropped"] == 2  # g
+          +ame + meta of the future observation                          
+      210 +                                                              
+      211 +                                                              
+      212 +def test_dropped_future_observation_is_sent_once_it_is_no_long
+          +er_future():                                                  
+      213 +    p, client, sink = make()                                  
+      214 +    client.script("roblox_games", with_mock_time(games_body(OB
+          +S2, n=1), OBS1),                                              
+      215 +                  with_mock_time(games_body(OBS2, n=1), OBS2))
+      216 +    p.poll_batch("roblox_games", [1])                         
+      217 +    assert sink.sent == []                                    
+      218 +    p.poll_batch("roblox_games", [1])  # not remembered as a r
+          +epeat while it was dropped                                    
+      219 +    assert sink.kinds() == ["game", "meta"]                   
+      220 +                                                              
+      221 +                                                              
+      222 +def test_sorts_pages_later_than_mock_time_are_dropped():      
+      223 +    p, client, sink = make()                                  
+      224 +    client.script("roblox_sorts", with_mock_time(sorts_page(OB
+          +S2, ""), OBS1))                                               
+      225 +    p.sorts_cycle("us")                                       
+      226 +    assert sink.sent == []                                    
+      227 +    assert p.stats.take()["roblox_sorts"]["dropped"] > 0      
+      228 +                                                              
+     … 6 more lines (ctrl+o to expand)
+  ⎿  Updated tests\ingestion\test_validate_state_schedule.py (+20 -0)
+       98  def test_round_empty():
+       99      r = Round(50)
+      100      assert r.next_batch() == [] and r.requests_per_round == 0
+      101 +                                                              
+      102 +                                                              
+      103 +# ------------------------------------------------------------
+          +------ event time vs the mock's replay time                   
+      104 +                                                              
+      105 +                                                              
+      106 +def test_after_mock_time():                                   
+      107 +    from gametrend.ingestion.validate import after_mock_time  
+      108 +                                                              
+      109 +    assert after_mock_time("2026-11-06T12:00:00.001Z", "2026-1
+          +1-06T12:00:00.000Z")                                          
+      110 +    assert not after_mock_time("2026-11-06T12:00:00.000Z", "20
+          +26-11-06T12:00:00.000Z")  # equal is allowed                  
+      111 +    assert not after_mock_time("2026-11-06T11:59:59.999Z", "20
+          +26-11-06T12:00:00.000Z")                                      
+      112 +    assert after_mock_time("2026-11-06T13:00:00.000Z", "2026-1
+          +1-06T13:30:00+01:00")  # offsets compared in UTC              
+      113 +                                                              
+      114 +                                                              
+      115 +def test_after_mock_time_without_readable_header_keeps_the_eve
+          +nt():                                                         
+      116 +    from gametrend.ingestion.validate import after_mock_time  
+      117 +                                                              
+      118 +    assert not after_mock_time("2026-11-06T12:00:00.000Z", Non
+          +e)                                                            
+      119 +    assert not after_mock_time("2026-11-06T12:00:00.000Z", "")
+      120 +    assert not after_mock_time("2026-11-06T12:00:00.000Z", "ga
+          +rbage")                                                       
+
+● Znalazłem jeszcze jeden przypadek: w sorts_cycle cykl zostaje zapisany jako
+  wysłany nawet wtedy, gdy jego strony odrzucono, i wtedy nigdy nie przejdzie.
+  Poprawiam to i rozszerzam test. · summary
+
+● Update(src\gametrend\ingestion\runner.py)
+  ⎿  Added 2 lines, removed 2 lines
+      204                  break
+      205          for parsed, mock_time in parsed_pages:
+      206              self.emit(feed, parsed, check_repeats=False, mock_
+           time=mock_time)
+      207 -        if first_ts is not None:                              
+      208 -            self.repeats.remember((feed, country), first_ts)  
+      207 +        if first_ts is not None and not after_mock_time(first_
+          +ts, parsed_pages[0][1]):                                      
+      208 +            self.repeats.remember((feed, country), first_ts)  
+          +# a dropped (future) cycle is not remembered                  
+      209  
+      210      def fetch_details(self) -> None:
+      211          """appdetails for every Steam game still waiting; a 40
+           4 or an error leaves it for the next refresh."""
+
+● Update(tests\ingestion\test_runner.py)
+  ⎿  Added 4 lines, removed 1 line
+      221  
+      222  def test_sorts_pages_later_than_mock_time_are_dropped():
+      223      p, client, sink = make()
+      224 -    client.script("roblox_sorts", with_mock_time(sorts_page(OB
+          -S2, ""), OBS1))                                               
+      224 +    client.script("roblox_sorts", with_mock_time(sorts_page(OB
+          +S2, ""), OBS1),                                               
+      225 +                  with_mock_time(sorts_page(OBS2, ""), OBS2)) 
+      226      p.sorts_cycle("us")
+      227      assert sink.sent == []
+      228      assert p.stats.take()["roblox_sorts"]["dropped"] > 0
+      229 +    p.sorts_cycle("us")  # the dropped cycle was not remembere
+          +d: sent once it is no longer future                           
+      230 +    assert sink.sent and set(sink.kinds()) == {"sort"}        
+      231  
+      232  
+      233  def test_real_mode_ignores_mock_time():
+
+  Searched for 3 patterns (ctrl+o to expand)
+
+● Obie poprawki są gotowe, testów nie uruchamiałem.
+
+  1. Zależności (polecenia do uruchomienia)
+
+  uv add --optional spark pandas pyarrow
+  uv add --group dev pandas
+  docker compose --profile spark build
+
+  Obraz Sparka instaluje --extra spark --group dev (infra/spark/Dockerfile:29
+  (infra/spark/Dockerfile#L29)), więc po zmianie uv.lock trzeba go przebudować.
+  Robi to trzecie polecenie.
+
+  2. Odrzucanie zdarzeń z ts późniejszym niż X-Mock-Time
+
+  - Czysta funkcja: after_mock_time(ts, mock_time) w validate.py
+    (src/gametrend/ingestion/validate.py). Zwraca True, gdy ts jest ściśle
+    późniejszy niż nagłówek. Ten sam czas co nagłówek przechodzi, tak jak w
+    checku mocka (observed_at <= A). Brak nagłówka albo nieczytelny nagłówek też
+    przepuszcza zdarzenie.
+  - Runner (runner.py (src/gametrend/ingestion/runner.py)):
+    - mock_time(res) zwraca nagłówek tylko w trybie mock, w trybie real zwraca
+      None, więc tam nic się nie zmienia;
+    - emit dostaje mock_time i odrzuca obserwację przed filtrem powtórek, licząc
+      każde jej zdarzenie jako dropped;
+    - podpięte w trzech miejscach: strumienie, sorts i appdetails.
+  - Poprawka przy okazji: sorts_cycle zapamiętywał cykl jako wysłany nawet
+    wtedy, gdy jego strony zostały odrzucone, więc taki cykl nigdy by nie
+    przeszedł. Teraz odrzucony cykl nie jest zapamiętywany. Obserwacje gier tego
+    problemu nie miały, bo odrzucenie jest przed filtrem powtórek.
+  - Testy:
+    - test_validate_state_schedule.py
+      (tests/ingestion/test_validate_state_schedule.py): granica równości, 1 ms
+      po i przed, porównanie z innym offsetem strefy, brak lub zły nagłówek;
+    - test_runner.py (tests/ingestion/test_runner.py): odrzucenie i liczenie
+      (game + meta = 2), wysłanie tej samej obserwacji, gdy przestaje być
+      przyszła, to samo dla sorts, tryb real ignoruje nagłówek.
+
+  Polecenie do testów
+
+  uv run pytest tests/common tests/ingestion -m "not spark"
+
+  Gdy potwierdzisz, że kod działa, trzeba będzie zaktualizować:
+  - ingestion/README.md (architecture/ingestion/README.md): zasada odrzucania;
+  - common/README.md (architecture/common/README.md): Code map, Tests, status;
+  - speed/README.md (architecture/speed/README.md) i batch/README.md
+    (architecture/batch/README.md): zmiany z Q1–Q5;
+  - RUNNING.md (architecture/RUNNING.md): nowe zależności.
+
+> Zaktualizuj dokumentację
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Zależności są już w pyproject.toml. Aktualizuję dokumentację: common, speed,
+  batch, ingestion i RUNNING.
+
+● Update(architecture\common\README.md)
+  ⎿  Added 18 lines, removed 4 lines
+      30  - Metric functions take plain Python values (`int | None`, time
+          zone-aware UTC `datetime`) and raise `ValueError` on NaN, `pd.N
+          A`, numpy scalars or naive datetimes. Callers reading pandas or
+           other loose sources convert explicitly with the normalisation 
+          helper first; a batch error must fail loudly, never write NaN.
+      31  - History reads go through one function, planned as `read_metri
+          cs(platform, id, from, to)`, choosing per UTC hour: the hour's 
+          5-minute documents from `game_metrics` if it has any, otherwise
+           its `game_metrics_hourly` document. This does not depend on th
+          e history read and the batch retention job computing the same c
+          utoff.
+      32  - Retention cutoff: start of the UTC hour of "now" minus the [`
+          game_metrics` retention](../contracts/mongodb-collections.md). 
+          "Now" is data time, passed in by the caller ([conventions § Tim
+          e](../contracts/conventions.md#time)). The retention can be ove
+          rridden (e.g. shorter for the demo) but never below 25 h, becau
+          se speed reads `game_metrics` back 24 h + 20 min for `growth_24
+          h`.
+      33 -- Function signatures are free for the owner to design; documen
+         -t them in the code map once implemented.                       
+      33 +### How speed and batch call the metric functions              
+      34  
+      35 +Both work on the observations of one game, in time order:      
+      36 +                                                               
+      37 +1. `latest_per_bucket(observations)`: one `Observation` per 5-m
+         +inute bucket.                                                  
+      38 +2. `visit_deltas(buckets, previous)`: `new_visits` per bucket. 
+         +`previous` is the latest earlier bucket with `visits` (speed: f
+         +rom `game_metrics`; batch: `last_with_visits` of the previous h
+         +our). A caller that splits a sequence into parts chains them by
+         + passing `last_with_visits(previous part)`; the result equals o
+         +ne call on the whole sequence.                                 
+      39 +3. `hourly_new_visits(deltas of one hour)` (batch): the hourly 
+         +value, absent when no delta is valid.                          
+      40 +4. `growths(buckets, history)` (speed): `history` is every obse
+         +rvation known for the game, already merged with `buckets` throu
+         +gh `latest_per_bucket`.                                        
+      41 +                                                               
+      42  ## Code map
+      43  
+      44  | path | what it contains |
+      45  |---|---|
+      39 -| `src/gametrend/common/` | not implemented yet |              
+      46 +| `src/gametrend/common/metrics.py` | `Observation`; `bucket_st
+         +art`, `hour_start`; `latest_per_bucket`, `last_with_visits`; `v
+         +isit_delta`, `visit_deltas`, `hourly_new_visits`; `growth`, `fi
+         +nd_reference`, `growths`; constants `BUCKET`, `MAX_VISIT_GAP`, 
+         +`GROWTH_TOLERANCE`, `GROWTH_HORIZONS` |                        
+      47 +| `src/gametrend/common/normalize.py` | `to_python` (NaN / NaT 
+         +/ `pd.NA` -> None, numpy scalars -> int / float, `pd.Timestamp`
+         + -> UTC `datetime`), `to_observation`; recognises pandas and nu
+         +mpy without importing them |                                   
+      48 +| `src/gametrend/common/retention.py` | `retention_cutoff(now, 
+         +retention)`; constants `GAME_METRICS_RETENTION`, `MIN_RETENTION
+         +` |                                                            
+      49  
+      50  ## Tests
+      51  
+      43 -Commands: [RUNNING.md](../RUNNING.md#running-tests).           
+      52 +Commands: [RUNNING.md](../RUNNING.md#running-tests). `tests/com
+         +mon/`, no network, no Spark; the `normalize` tests need pandas 
+         +(dev group).                                                   
+      53  
+      45 -Metric functions are pure and must be fully covered, including 
+         -the missing-value and counter-reset cases.                     
+      54 +- buckets: boundaries, other time zones, naive datetimes reject
+         +ed; one observation per bucket, ties decided by values in any i
+         +nput order;                                                    
+      55 +- `new_visits`: chains with and without `previous`, reset, zero
+         + delta, buckets without `visits`, the 1 h gap boundary (1 h - 1
+         + ms, 1 h, 1 h + 1 ms), counters above 2^31, a reset inside one 
+         +bucket, unsorted input and NaN / `pd.NA` rejected, a sequence c
+         +omputed in parts equals the whole sequence (with hourly sums); 
+      56 +- hourly sum: only missing deltas give missing, zero deltas giv
+         +e 0, NaN and negative deltas rejected;                         
+      57 +- growth: zero and missing reference, current zero (-100), the 
+         +15 min tolerance boundary, ties, references without players ski
+         +pped, references from history, from the micro-batch and from bo
+         +th merged;                                                     
+      58 +- normalisation: pandas and numpy missing values and scalars, a
+         + nullable `Int64` frame;                                       
+      59 +- retention cutoff: full hour, mid hour, other retention, naive
+         + `now`, the 25 h minimum.                                      
+      60  
+      61  ## Open questions
+      62  
+
+● Update(architecture\speed\README.md)
+  ⎿  Added 6 lines, removed 1 line
+      60  
+      61  ### Scoring
+      62  
+      63 -- Growth and `new_visits` follow the [metric definitions](../co
+         -ntracts/mongodb-collections.md#metric-definitions), using the s
+         -hared code from [common](../common/README.md).                 
+      63 +- Growth and `new_visits` follow the [metric definitions](../co
+         +ntracts/mongodb-collections.md#metric-definitions), using the s
+         +hared code from [common](../common/README.md#how-speed-and-batc
+         +h-call-the-metric-functions).                                  
+      64 +- One micro-batch can hold many buckets of one game (dozens in 
+         +an accelerated replay). Speed reduces them with `latest_per_buc
+         +ket` and computes them as one chain: the first bucket against M
+         +ongoDB, every next one against the previous bucket of the micro
+         +-batch. Never each bucket separately against MongoDB.          
+      65 +- History is read from `game_metrics` once per micro-batch, for
+         + the games in it, by `ts` (the index), with projection `{platfo
+         +rm, id, ts, observed_at, players, visits}`:                    
+      66 +  - predecessor for `new_visits`: the latest document with `vis
+         +its` and `ts` in `[first ts - 1 h - 5 min, first ts)` (strictly
+         + before the first bucket of the micro-batch);                  
+      67 +  - growth references: `ts` in `[first observed_at - h - 20 min
+         +, last observed_at - h + 15 min]` for h = 1 h, 3 h, 24 h, in on
+         +e `$or` query. The extra 5 minutes cover `observed_at` lying up
+         + to 5 minutes after `ts`; the exact filter is in common.       
+      68 +- MongoDB history is merged with the micro-batch buckets throug
+         +h `latest_per_bucket` before `growths`, so a newer version of a
+         + bucket wins.                                                  
+      69  - Trend score (Roblox) uses the latest `expected_players` coeff
+          icients and the [cold start rule](../ml/README.md#expected-play
+          ers-model-roblox-only) of that model.
+      70  - `projection_3h` uses the latest `projection_3h` coefficients 
+          and is applied as described in [ml](../ml/README.md#3-h-project
+          ion-one-model-per-platform).
+      71  
+
+● Update(architecture\speed\README.md)
+  ⎿  Removed 1 line
+      86  
+      87  ## Open questions
+      88  
+      89 -- How growth lookups read history inside a micro-batch (MongoDB
+         - reads vs Spark state). Owner B.                               
+      89  - Trend score needs `genre_l1` and game age (from `created`) fr
+          om [`games`](../contracts/mongodb-collections.md#games), but `g
+          ames` is neither in Inputs nor listed as read by speed in the c
+          ontract. Decide how speed gets them and update Inputs and the c
+          ontract. Owner B with D.
+
+● Update(architecture\batch\README.md)
+  ⎿  Added 6 lines, removed 1 line
+      40  Run in this order; a job never overlaps with itself:
+      41  
+      42  1. **Kafka -> Parquet sink:** Structured Streaming with the `av
+          ailableNow` trigger and a checkpoint on a volume, writing the [
+          Parquet master dataset](../contracts/parquet-master.md).
+      43 -2. **Hourly aggregates** into [`game_metrics_hourly`](../contra
+         -cts/mongodb-collections.md#game_metrics_hourly), computed from 
+         -Parquet with the shared functions from [common](../common/READM
+         -E.md), never from speed output. Only closed hours covered by th
+         -e archive.                                                     
+      43 +2. **Hourly aggregates** into [`game_metrics_hourly`](../contra
+         +cts/mongodb-collections.md#game_metrics_hourly), computed from 
+         +Parquet with the shared functions from [common](../common/READM
+         +E.md#how-speed-and-batch-call-the-metric-functions), never from
+         + speed output. Only closed hours covered by the archive.       
+      44 +   - For hour H, read events with observation time in `[H - 1 h
+         +, H + 1 h)`. Hour H - 1 only supplies the predecessor for `new_
+         +visits` (`last_with_visits`); its own values are not written.  
+      45 +   - Per game, `applyInPandas` with nullable dtypes (`Int64` fo
+         +r `players` and `visits`, UTC timestamps), so a missing value n
+         +ever becomes a float. Rows go through `to_observation` before t
+         +he metric functions.                                           
+      46 +   - `new_visits` of the hour comes from `hourly_new_visits`, n
+         +ever from `F.sum`, so an hour without a valid delta stays absen
+         +t.                                                             
+      47  3. **Retention:** in ONE multi-document transaction (`session.w
+          ith_transaction`), upsert the hourly documents and delete 5-min
+          ute documents older than the [retention cutoff](../common/READM
+          E.md#design--rules). 5-minute documents whose hour has no hourl
+          y aggregate are kept.
+      48 +   - "Now" for the cutoff is the latest event `ts` in Parquet (
+         +[conventions § Time](../contracts/conventions.md#time)).       
+      49 +   - The retention can be set shorter by configuration (e.g. 48
+         + h for the demo, whose archive is shorter than 14 days); `reten
+         +tion_cutoff` refuses less than 25 h.                           
+      50  4. **Training and evaluation** of both models ([ml](../ml/READM
+          E.md)).
+      51  
+      52  ### Daily
+
+● Update(architecture\ingestion\README.md)
+  ⎿  Added 1 line
+      50  |---|---|---|
+      51  | base URLs (one setting per API group) | all the mock's URL | 
+          the real hosts |
+      52  | event `ts` | `_mock.observed_at` of the unit | request time, 
+          from an injected clock |
+      53 +| future `ts` | an event whose `ts` is later than the `X-Mock-T
+         +ime` of its answer is dropped and counted (the mock check's cri
+         +terion; needed by "now" in [conventions § Time](../contracts/co
+         +nventions.md#time)); a dropped observation is not remembered as
+         + a repeat | cannot happen (`ts` is the request time) |         
+      54  | IDs | `/_mock/ids` until `tracked_games` exists | `tracked_ga
+          mes` |
+      55  | back-off cap | 10 s (the mock's errors end with its clock, so
+           waiting longer only breaks the 15 s rule) | 120 s |
+      56  
+
+● Update(architecture\RUNNING.md)
+  ⎿  Added 1 line, removed 1 line
+      22  ## Setup
+      23  
+      24  ```
+      25 -uv sync                       # create .venv and install depend
+         -encies (without pyspark, which only the Spark image installs)  
+      25 +uv sync                       # create .venv and install depend
+         +encies, with pandas for tests (without pyspark and pyarrow, whi
+         +ch only the Spark image installs)                              
+      26  cp .env.example .env          # local configuration (never comm
+          it .env)
+      27  ```
+      28  
+
+● Dokumentacja jest zaktualizowana:
+
+  - common/README.md (architecture/common/README.md):
+    - nowa sekcja o tym, jak speed i batch wołają funkcje (4 kroki);
+    - Code map z trzema modułami;
+    - lista testów.
+  - speed/README.md (architecture/speed/README.md), Scoring:
+    - kubełki z jednego mikro-batcha liczone łańcuchowo;
+    - zapytania o historię po ts (poprzednik do new_visits i okna dla growth), z
+      projekcją;
+    - łączenie historii z mikro-batchem przez latest_per_bucket.
+
+    Usunąłem otwarte pytanie „How growth lookups read history”, bo te zasady na
+    nie odpowiadają.
+  - batch/README.md (architecture/batch/README.md), Hourly sequence:
+    - okno [H − 1h, H + 1h) czytane z Parquetu;
+    - applyInPandas z nullable dtypes i to_observation;
+    - hourly_new_visits zamiast F.sum;
+    - „now” = najnowszy ts w Parquecie;
+    - krótsza retencja na demo, nie mniej niż 25 h.
+  - ingestion/README.md (architecture/ingestion/README.md): nowy wiersz w tabeli
+    „Mock and real APIs” o odrzucaniu ts późniejszego niż X-Mock-Time.
+  - RUNNING.md (architecture/RUNNING.md): uv sync instaluje teraz na hoście
+    pandas (do testów). pyspark i pyarrow instaluje tylko obraz Sparka.
+
+  Status metric functions i retention cutoff w common oraz wiersz common w
+  indeksie nadal mają in-progress. Według AGENTS.md na implemented zmienia je
+  tylko Ty, albo ja na Twoją wyraźną prośbę. Mam to zrobić?
+
+  Rozbieżność do poprawienia (reguła 5): Code map w ingestion/README.md
+  (architecture/ingestion/README.md) dalej mówi „not implemented yet”, a kod
+  ingestion jest już w src/gametrend/ingestion/. Statusy modułów ingestion też
+  mogą być nieaktualne. Nie poprawiałem tego, bo wykracza poza to zadanie. Jeśli
+  chcesz, uzupełnię to osobno.

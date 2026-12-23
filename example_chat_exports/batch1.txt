@@ -1,0 +1,2807 @@
+
+> <ide_opened_file>The user opened the file
+  priv\chat_expor
+  ts\2026-11-14-181933-pastedcontent-id0ed6.txt in the IDE. This may or may not
+  be related to the current task.</ide_opened_file>
+
+> robimy batch layer. speed juz dziala (kafka -> game_metrics i games w mongo),
+  common jest (metryki, delty wizyt, retention cutoff), infra stoi (serwis
+  batch w compose pod profilem spark, wolumeny na /data/master i checkpoint
+  archiwum).
+
+  przeczytaj AGENTS.md, docs batcha, kontrakt parquet (tam sa otwarte rzeczy do
+  ustalenia przez batch), kontrakt mongo (game_metrics_hourly, game_metrics),
+  conventions (zwlaszcza "now" jako czas danych) i docs common. w docs common i
+  batch sa juz ustalenia z poprzednich rozmow, trzymaj sie ich.
+
+  jak ja to widze:
+  - czesc 1: sink kafka -> parquet, structured streaming z triggerem
+  availableNow, wlasny checkpoint, wszystkie eventy obu topikow. trzeba domknac
+  otwarte rzeczy z kontraktu parquet: uklad kolumn, partycjonowanie, typy, czy
+  trzymamy offsety kafki. do tego duplikaty: przy replayu i restartach
+  ingestion te same eventy moga wpasc drugi raz, w docs mocka jest o tym
+  otwarte pytanie dla batcha
+  - czesc 2: co godzine agregaty z parqueta do game_metrics_hourly (players
+  ostatni, peak_players, new_visits przez funkcje z common, updated, up/down),
+  tylko zamkniete godziny. potem retencja: w jednej transakcji upsert
+  godzinowych i kasowanie starych 5-min z game_metrics. "now" to najnowszy ts w
+  parquecie, nie zegar
+  - petla w serwisie batch, interwal z configu, zeby przy przyspieszonym
+  replayu nadazal
+  - tracked_games, matching i ml pomijamy na razie
+  - logika czysta i testowalna bez sparka, testy ze sparkiem oznaczone i
+  odpalane w kontenerze
+
+  uzyj skilla grilling i zadaj mi 5 najwazniejszych pytan, po jednym, kazde z
+  rekomendacja. kodu nie pisz, komend nie odpalaj tylko mi je dawaj
+
+● Skill(grilling)
+  ⎿  Successfully loaded skill
+
+  Searched for 3 patterns, read 7 files, recalled 1 memory (ctrl+o to expand)
+
+● Przeczytałem AGENTS.md, docs batcha i common, kontrakty parquet, mongo i
+  kafka, conventions oraz otwarte pytanie z docs mocka. Zrobię to po kolei, tak
+  jak prosisz: 5 pytań, po jednym, każde z rekomendacją. Zaczynam od duplikatów,
+  bo od tej odpowiedzi zależą układ parqueta i logika agregatów.
+
+  ❓ Q1 - Gdzie usuwamy duplikaty: przy odczycie (w agregatach), a nie w sinku?
+
+  Kontrakt parqueta mówi, że master jest append-only i nigdy nie jest
+  przepisywany. Docs mocka (mockapi/README.md:212
+  (architecture/mockapi/README.md#L212)) zostawiają batchowi otwarte pytanie:
+  deduplikacja po (platform, id, kind, ts), a dla sort dodatkowo country i sort.
+
+  Opcje:
+  - A) Dedup w sinku (foreachBatch + dropDuplicates w obrębie micro-batcha).
+    Łapie tylko duplikaty z tego samego batcha. Duplikat z replayu dzień później
+    i tak wpadnie, bo sprawdzenie, czy klucz jest już w parquecie, oznacza
+    czytanie mastera przy każdym zapisie. Drogo i wbrew prostocie.
+  - B) Sink zapisuje wszystko tak, jak przyszło, a dedup robi czytelnik. Klucz
+    deduplikacji zapisujemy w kontrakcie parqueta jako regułę dla każdego
+    konsumenta. Dla agregatów godzinowych dokładne duplikaty i tak nic nie
+    zmieniają: latest_per_bucket wybiera jedną obserwację per bucket
+    deterministycznie (po wartościach, nie po kolejności), a max/ostatni są
+    idempotentne. Jawny dropDuplicates przed applyInPandas jest więc tylko dla
+    czystości i mniejszego wolumenu. Ma znaczenie dopiero przy liczeniu eventów
+    sort (tracked set, na razie pomijany).
+  - C) Okresowa kompakcja/przepisanie mastera. Łamie zasadę „never rewritten”,
+    więc odpada.
+
+  ➡️ B. Sink niczego nie filtruje, a w kontrakcie parqueta dopisujemy klucz
+  deduplikacji jako obowiązek czytelnika. Agregaty robią dropDuplicates po tym
+  kluczu przed grupowaniem per gra. Test bez sparka sprawdza, że podwójny zestaw
+  obserwacji daje te same agregaty co pojedynczy.
+
+  Zgadzasz się?
+
+> Q1: B, sink niczego nie filtruje, a dedup robi czytelnik i jest opisany w
+  kontrakcie parqueta. ok
+
+  ale uwaga: dropDuplicates z subsetem kolumn (po kluczu) w sparku zostawia
+  losowy wiersz z grupy. jak dwa eventy maja ten sam klucz a rozne wartosci,
+  wynik zalezy od tego jak spark pokroi dane, czyli wraca nam niedeterminizm
+  ktory w common specjalnie wywalilismy. wiec:
+  - przed agregatami dropDuplicates po calym wierszu (wszystkie pola eventu),
+  to usuwa tylko dokladne kopie z replayu i restartow
+  - ten sam klucz z innymi wartosciami zostawiamy dla latest_per_bucket, ktore
+  rozstrzyga deterministycznie po wartosciach
+  - w kontrakcie opisz to tak samo: dokladne kopie wolno wyrzucic, a ten sam
+  klucz z roznymi wartosciami rozstrzyga regula z Metric definitions
+  - jesli trzymamy offsety kafki w parquecie (to pewnie bedzie ktores z
+  kolejnych pytan), to one nie moga wchodzic do porownania calego wiersza, bo
+  kopia z replayu ma inny offset
+
+  test: podwojny zestaw daje te same agregaty, plus przypadek ten sam klucz z
+  innymi wartosciami w roznej kolejnosci daje ten sam wynik
+
+  dawaj dalej
+
+● Przyjmuję poprawkę do Q1. dropDuplicates po kluczu zostawia przypadkowy wiersz
+  z grupy, więc przed agregatami robimy go po całym evencie (bez metadanych
+  Kafki). Ten sam klucz z różnymi wartościami rozstrzyga latest_per_bucket.
+  Zapisuję to razem z oboma testami: podwójny zestaw daje te same agregaty, a
+  ten sam klucz z innymi wartościami w różnej kolejności daje ten sam wynik.
+
+  ---
+
+  ❓ Q2 - Układ parqueta: jeden szeroki dataset, typy natywne, partycje
+  platform/date, przy każdym wierszu partycja i offset Kafki?
+
+  Kontrakt zostawia otwarte trzy rzeczy. Proponuję je zamknąć razem, bo od
+  siebie zależą:
+
+  1. Układ: jeden dataset dla obu topików, z kolumnami platform (z topiku, przez
+     PLATFORM_OF_TOPIC) i kind oraz sumą pól wszystkich kindów jako nullable.
+     Nazwy pól są dokładnie jak w kontrakcie Kafki (playing, players,
+     short_description...), bez przemianowań. Mapowanie playing → players dla
+     Mongo to sprawa agregatów, nie archiwum. Osobny dataset na topik albo kind
+     daje więcej katalogów i mnóstwo małych plików przy częstym availableNow, a
+     zysk jest żaden.
+  2. Typy: ts, updated, created jako Parquet timestamp (UTC), released jako
+     date, wszystkie liczby całkowite jako long (visits przekracza 2^31, jak w
+     testach common), genres jako array<string>. Brak wartości to null w
+     kolumnie, czyli pole nieobecne w evencie. Sink nigdy nie wstawia zera ani
+     pustego stringa (rule 9).
+  3. Partycjonowanie: platform / date, gdzie date to data UTC z ts (czas
+     obserwacji, nie czas zapisu). Odczyt okna [H-1h, H+1h) czyta wtedy 1–2
+     partycje dat. Replay ze starym ts trafia do starych partycji, co przy
+     append-only nie przeszkadza.
+  4. Metadane Kafki: zapisujemy kafka_partition i kafka_offset (topik wynika z
+     platform). To kosztuje kilka bajtów na wiersz, a pozwala namierzyć dziury z
+     sekcji „Recovery” i debugować duplikaty. Zgodnie z Twoją uwagą z Q1 nie
+     wchodzą do porównania całego wiersza: kontrakt wymienia je jako „metadata,
+     excluded from deduplication”.
+
+  Przy okazji: eventy, których nie przepuszcza kafka_contract.is_valid, sink
+  odrzuca i zlicza, tak samo jak speed. Kontrakt mówi „every event”, ale w
+  sensie każdego poprawnego eventu. Śmieci z topiku nie są danymi mastera.
+
+  ➡️ Tak na wszystkie cztery punkty i na odrzucanie niepoprawnych eventów jak w
+  speed.
+
+> Q2: wszystkie 4 punkty ok. jeden szeroki dataset, nazwy pol jak w kafce, typy
+  natywne, partycje platform/date po czasie obserwacji, offsety zapisane ale
+  wylaczone z dedupu
+
+  odrzucanie niepoprawnych eventow tez ok, ale doprecyzuj jak. sink pisze
+  parqueta sparkiem, a is_valid to czysty python. nie chce drugiej walidacji
+  kontraktu w sparku (from_json + filtry), bo bedziemy mieli dwa miejsca. zrob
+  to przez mapInPandas: w srodku json.loads + is_valid + zamiana na wiersz o
+  stalym schemacie, a zlicza odrzucone. wtedy jest jedna implementacja
+  kontraktu dla ingestion, speeda i sinka. uwazaj na typy w pandas (visits jako
+  Int64 nullable, nie float), my juz sie na tym przejechalismy w common. test
+  na wiersz z brakami, ze null zostaje nullem a nie 0/NaN
+
+  i jedno pytanie ode mnie: ile malych plikow nam to narobi? jak petla batcha
+  chodzi co minute przy przyspieszonym replayu, to kazdy przebieg availableNow
+  wypluje pliki na kazda partycje. powiedz ile mniej wiecej na dobe i czy
+  trzeba cos z tym robic (np coalesce przed zapisem)
+
+  dawaj dalej
+
+  Searched for 1 pattern, read 1 file (ctrl+o to expand)
+
+● Przyjmuję. Walidacja w sinku idzie przez mapInPandas (json.loads, potem
+  is_valid, potem wiersz o stałym schemacie, odrzucone są liczone), więc
+  kontrakt ma jedną implementację. Liczby całkowite trzymamy jako Int64. Test:
+  wiersz z brakami daje null, a nie 0 ani NaN.
+
+  Dwie uwagi z kodu:
+  - speed/parse.py:100-114 (src/gametrend/speed/parse.py#L100-L114) robi już
+    dokładnie json.loads + is_valid + łapanie niemożliwej daty (2026-02-30). Do
+    tego potrzebne są parse_utc i parse_date, które leżą w obszarze speed. Sink
+    ich potrzebuje, a import z cudzego obszaru jest słaby. Proponuję przenieść
+    te dwie funkcje do common/kafka_contract.py (to obszar B, więc potrzebna
+    zgoda i review). Inaczej powstaje druga kopia parsowania dat.
+  - Speed konwertuje tylko kindy, których używa (bez sort), więc sink potrzebuje
+    własnej czystej funkcji event → płaski wiersz dla wszystkich kindów. To nie
+    jest druga walidacja, tylko mapowanie na schemat.
+
+  Ile małych plików? Kafka ma 4 partycje (roblox 3 + steam 1), a mapInPandas nie
+  robi shuffle'a. Każdy przebieg to więc 4 taski i każdy pisze 1 plik na każdą
+  partycję (platform, date), której dotknie. Wychodzi ~4 pliki na przebieg (8 w
+  przebiegu przez północ) plus wpis w _spark_metadata.
+
+  ┌─────────────┬─────────────┬────────────────────────────────────────────┐
+  │ przebieg co │   tempo     │           plików na dobę danych            │
+  │             │   danych    │                                            │
+  ├─────────────┼─────────────┼────────────────────────────────────────────┤
+  │ 1 min       │ real-time   │ ~5 800 (pliki po ~2k eventów, dziesiątki   │
+  │ (wall)      │             │ KB)                                        │
+  ├─────────────┼─────────────┼────────────────────────────────────────────┤
+  │ 1 min       │ replay 60×  │ ~100                                       │
+  │ (wall)      │             │                                            │
+  ├─────────────┼─────────────┼────────────────────────────────────────────┤
+  │ 1 h danych  │ dowolne     │ ~100                                       │
+  └─────────────┴─────────────┴────────────────────────────────────────────┘
+
+  Do odczytu okna godzinowego wpada 1–2 partycje dat. Przy ~5 800 plików na datę
+  lokalny Spark czyta to wolno (otwieranie każdego pliku), ale nic się nie
+  psuje. Kompakcja odpada, bo master jest „never rewritten”.
+
+  Rekomendacja:
+  - coalesce(1) przed zapisem: 1 plik na (platform, date) na przebieg, czyli ~2.
+    Przy naszym wolumenie jeden task wystarczy.
+  - Interwał pętli ustawiony w czasie danych na mniej więcej 1 h. Częstsze
+    przebiegi nic nie dają, bo agregaty liczą tylko zamknięte godziny, a
+    parqueta nikt nie czyta na żywo. Daje to ~48 plików na datę przy dowolnym
+    przyspieszeniu.
+  - maxOffsetsPerTrigger w sinku, tak jak w speed. Przy pierwszym przebiegu (do
+    72 h zaległości w Kafce) availableNow potnie wtedy backlog na kilka
+    micro-batchy, zamiast puszczać ~9M eventów przez jeden task.
+
+  ---
+
+  ❓ Q3 - Które godziny liczy każdy przebieg: zamknięte godziny od „ostatnia
+  policzona minus K” do hour_start(now), zapisywane przez replaceOne z upsertem?
+
+  „Now” to najnowszy ts w parquecie. Godzina H jest zamknięta, gdy H + 1h <=
+  hour_start(now). Nie da się jednak założyć, że po zamknięciu nic do niej nie
+  dojdzie. Steam polluje co 15 minut, więc jego ts jest do 15 minut za Robloxem.
+  Do tego restart ingestion albo replay może dorzucić spóźnione eventy.
+
+  Opcje zakresu:
+  - A) Wszystko od początku przy każdym przebiegu. Bezstanowe i zawsze poprawne,
+    ale przy 6 dniach × ~1 700 gier co przebieg to wolne i daje ogromny zapis
+    do Mongo.
+  - B) Okno wstecz: [max(hour_ts) w game_metrics_hourly − K, hour_start(now)),
+    gdzie K pochodzi z configu (domyślnie 2 h). Przy pustej kolekcji start to
+    pierwsza godzina w parquecie. Zakres jest wyprowadzony z wyniku w Mongo, nie
+    z osobnego pliku stanu, więc przerwa batcha nie zostawia dziur. Spóźnione
+    eventy w ciągu K godzin poprawiają agregat przy następnym przebiegu. Starsze
+    spóźnialskie są ignorowane i opisane jako ograniczenie. Pełny przelicz to
+    wyczyszczenie kolekcji.
+  - C) Osobny plik/kolekcja ze stanem „policzone do”. Drugie źródło prawdy obok
+    samych dokumentów.
+
+  Zapis: replaceOne z upsertem, a nie $set. Batch jest jedynym pisarzem całego
+  dokumentu godzinowego. Jeśli przeliczenie da new_visits nieobecne, a wcześniej
+  było, $set zostawiłby starą wartość. Przy pustym przeliczeniu stary śmieć
+  zostałby w dokumencie, a to łamie zasadę „missing is not zero”. Test:
+  przeliczenie godziny, w której zniknęła wartość, usuwa pole z dokumentu.
+
+  ➡️ B z K=2 h z configu i replaceOne z upsertem. Zamknięcie godziny liczone od
+  globalnego „now”, bez osobnego „now” per platforma. Spóźniony Steam naprawi
+  okno K.
+
+> parse_utc i parse_date do common/kafka_contract: zgoda, to moj obszar. wlasna
+  funkcja event -> plaski wiersz w batchu tez ok
+
+  pliki: coalesce(1) i maxOffsetsPerTrigger w sinku ok. ale "interwal petli w
+  czasie danych ~1h" nie kombinuj. petla nie wie ile danych przybylo dopoki nie
+  odpali sinka. niech interwal bedzie zwyklym czasem sciennym z configu
+  (BATCH_INTERVAL_S czy jakos tak), domyslnie 3600, a na demo ustawiam recznie
+  mniej wiecej 3600/przyspieszenie. opisz to w RUNNING.md i tyle. to nie jest
+  logika tylko planowanie, wiec regula 8 nie cierpi
+
+  Q3: B z K=2h z configu i replaceOne z upsertem. zakres wyprowadzony z mongo,
+  bez pliku stanu. ok
+
+  ale uwaga na transakcje. przy pierwszym przebiegu na pustej kolekcji to
+  bedzie cale archiwum, kilkaset tys dokumentow godzinowych plus kasowanie, a
+  transakcja w mongo ma limit czasu (domyslnie 60s) i rozmiaru. jedna wielka
+  transakcja sie wywali. zrob transakcje per godzina: replaceOne wszystkich
+  gier tej godziny + delete 5-min z tej godziny jesli jest starsza niz cutoff.
+  wtedy kazda jest mala, a godzina bez agregatu nigdy nie traci 5-minutowek, co
+  i tak jest w docs. jak sie da to zapisy w paczkach (bulk_write w sesji)
+
+  dawaj dalej
+
+● Przyjmuję obie zmiany:
+  - Interwał: zwykły czas ścienny z configu (BATCH_INTERVAL_S, domyślnie 3600).
+    Na demo ustawiasz ręcznie ~3600 / przyspieszenie, a opis trafia do
+    RUNNING.md. To planowanie, nie logika, więc reguła 8 jest zachowana.
+  - Transakcja per godzina: replaceOne wszystkich gier godziny H plus kasowanie
+    5-minutówek H w jednej sesji, zapisy przez bulk_write. Uwaga: to zmienia
+    zdanie „in ONE multi-document transaction” w docs batcha, więc trafi na
+    listę do poprawki.
+
+  Transakcja per godzina zostawia jednak jedną dziurę, stąd następne pytanie.
+
+  ---
+
+  ❓ Q4 - Retencja jako osobny przegląd wszystkich godzin starszych niż cutoff,
+  kasujący 5-minutówki per (gra, godzina) tylko tam, gdzie jest dokument
+  godzinowy tej gry?
+
+  Problem: godzina H jest przeliczana tylko wtedy, gdy wpada w okno [ostatnia −
+  K, now). W tym momencie jest świeża, daleko od cutoffu (14 dni, na demo 48 h),
+  więc nic nie kasuje. Kiedy kilka dni później przekroczy cutoff, nie ma jej
+  już w oknie przeliczania i nikt do niej nie wraca. 5-minutówki w game_metrics
+  nigdy nie znikną. Przy pierwszym przebiegu na całym archiwum to samo dotyczy
+  kasowania: zadziała tylko wtedy, gdy archiwum jest starsze niż retencja.
+
+  Druga sprawa: granulacja „godzina bez agregatu”. Docs mówią „5-minute
+  documents whose hour has no hourly aggregate are kept”. Jeśli sprawdzamy to
+  per godzina („H ma jakiekolwiek dokumenty godzinowe”), to gra, której eventy
+  przepadły w parquecie (np. dziura w Kafce dłuższa niż 72 h, o której piszą
+  docs w „Recovery”), a która ma 5-minutówki od speeda, straci je bez
+  zastępstwa. read_metrics i tak wybiera źródło per gra i godzina, więc
+  kasowanie powinno działać tak samo.
+
+  Propozycja: w każdym przebiegu po agregatach:
+  1. Godziny przeliczone w tym przebiegu: jak ustaliłeś, replaceOne + delete w
+     jednej transakcji per H, o ile H < cutoff.
+  2. Przegląd retencji: dla każdej godziny H < cutoff, która ma jeszcze
+     cokolwiek w game_metrics (zaczynamy od najmniejszego ts, korzystając z
+     istniejącego indeksu {platform, ts}), kasujemy 5-minutówki z [H, H+1h)
+     tylko dla gier, które mają dokument w game_metrics_hourly dla H (id ∈ ids z
+     hourly(H), osobno per platforma). Tu transakcja nie jest potrzebna, bo
+     dokument godzinowy jest już zatwierdzony. Wystarczy jeden delete_many per
+     (platforma, H).
+  3. 5-minutówki gier bez dokumentu godzinowego zostają na zawsze. To świadome i
+     spójne z docs, bo lepiej mieć dane w złej kolekcji niż żadnych. Liczymy je
+     i logujemy.
+
+  Czysta logika do testów bez Mongo: hours_to_sweep(min_ts_in_game_metrics,
+  cutoff) oraz wybór gier do skasowania (ids_5min(H), ids_hourly(H)) → do
+  skasowania / zostają. Testy: godzina na granicy cutoffu, godzina bez agregatu,
+  gra bez dokumentu godzinowego w godzinie, która ma inne agregaty.
+
+  ➡️ Tak: przegląd retencji niezależny od okna przeliczania, kasowanie per (gra,
+  godzina), bez transakcji dla przeglądu, transakcja tylko tam, gdzie w tym
+  samym kroku zapisujemy dokumenty godzinowe.
+
+> Q4: dobrze to wylapales. przeglad retencji niezalezny od okna, kasowanie per
+  (gra, godzina), 5-minutowki bez agregatu zostaja i sa logowane. ok
+
+  ale skoro przeglad i tak kasuje wszystko co starsze niz cutoff, to nie chce
+  dwoch mechanizmow kasowania. wywal delete z transakcji przeliczenia, kasuje
+  tylko przeglad. wtedy:
+  - przeliczenie godziny H: replaceOne wszystkich gier H w jednej transakcji,
+  zeby czytelnik nie zobaczyl polowy godziny nowej a polowy starej
+  - przeglad retencji: osobno, delete_many per (platforma, H) dla gier ktore
+  maja dokument godzinowy, bez transakcji
+  - przez chwile miedzy jednym a drugim istnieja i 5-minutowki i godzinowe, ale
+  read_metrics wybiera per gra i godzina, wiec dziury nie ma. dopisz to w docs
+  jako uzasadnienie dlaczego kasowanie nie musi byc w transakcji
+
+  popraw tez zdanie w docs batcha o "ONE multi-document transaction" i w infra
+  uzasadnienie replica setu (dalej potrzebny do transakcji przeliczenia). testy
+  czystej logiki jak napisales
+
+  dawaj ostatnie
+
+● Przyjmuję. Jest jeden mechanizm kasowania:
+  - Przeliczenie H: replaceOne wszystkich gier H w jednej transakcji, bez
+    kasowania.
+  - Przegląd retencji: osobno, delete_many per (platforma, H) dla gier z
+    dokumentem godzinowym, bez transakcji.
+  - Uzasadnienie do docs: przez chwilę istnieją oba rodzaje dokumentów, ale
+    read_metrics wybiera źródło per gra i godzina, więc nie ma dziury ani
+    podwójnego liczenia.
+
+  Do listy docs dochodzi zdanie „ONE multi-document transaction” w batchu i
+  uzasadnienie replica setu w infra. Uwaga: infra/README.md
+  (architecture/infra/README.md) według tabeli właścicieli należy do Jana
+  Cwaliny (pakiet A), więc ta zmiana potrzebuje jego review w PR.
+
+  ---
+
+  ❓ Q5 - Czy pętla ma izolować kroki tak, żeby błąd agregatów nigdy nie
+  zatrzymał sinka (jeden proces, jedna SparkSession, każdy krok we własnym try,
+  log i dalej)?
+
+  Przebieg wygląda tak: sink → „now” → przeliczenie godzin → przegląd retencji →
+  sleep(BATCH_INTERVAL_S). Pytanie brzmi, co się dzieje, gdy coś rzuci wyjątek.
+  Common świadomie ma „a batch error must fail loudly” (ValueError na NaN).
+
+  Opcje:
+  - A) Wyjątek wywala proces, compose restartuje kontener. Najprościej i
+    najgłośniej. Ale błąd w danych jednej godziny (np. NaN w metric functions)
+    zamienia się w pętlę restartów, w której sink też już nie archiwizuje. Po 72
+    h Kafka kasuje segmenty i dane przepadają na zawsze. Master jest ważniejszy
+    niż agregaty, bo agregaty da się przeliczyć z mastera, a odwrotnie nie.
+  - B) Izolacja kroków. Sink ma swój try. Agregaty i przegląd mają wspólny try,
+    bo przegląd zależy od agregatów, więc po błędzie agregatów przegląd w tym
+    przebiegu się nie wykonuje. Błąd jest logowany z tracebackiem i krokiem, a
+    pętla czeka na następny interwał. Głośno w logach, ale sink dalej chodzi.
+    Wyjątek: jeśli padnie sama SparkSession (JVM), proces wychodzi z kodem ≠ 0 i
+    restartuje go compose. Po restarcie wszystko jest bezpieczne dzięki
+    checkpointowi sinka, replaceOne z upsertem i oknu K.
+  - C) Retry w pętli z backoffem. Przy błędzie w danych nic nie daje, bo dane
+    się nie zmienią.
+
+  Dwa szczegóły z tego samego miejsca:
+  - „Now” = max(ts) tylko z najnowszej partycji date każdej platformy (partition
+    pruning zamiast skanu całego mastera), potem max po platformach. Liczone po
+    sinku. Funkcja wyboru z listy partycji jest czysta i testowana.
+  - Agregaty czytają master przez ścieżkę sinka
+    (spark.read.parquet("/data/master")). Spark widzi wtedy _spark_metadata i
+    czyta tylko zatwierdzone pliki, a nie połówki z przerwanego przebiegu.
+  - Gra, która w godzinie H ma tylko meta albo sort (brak players, visits,
+    up/down, updated), nie dostaje dokumentu godzinowego. Pusty dokument z
+    samymi kluczami nic nie znaczy. Test na to.
+
+  ➡️ B: sink izolowany od agregatów i przeglądu, błąd jest logowany z
+  kontynuacją, wyjście tylko przy martwej SparkSession. „Now” z najnowszej
+  partycji dat, odczyt przez ścieżkę sinka, brak dokumentu godzinowego bez pól
+  metryk.
+
+  To piąte i ostatnie pytanie. Jak odpowiesz, podsumuję wszystkie ustalenia i
+  przygotuję listę plików w architecture/ do aktualizacji.
+
+> infra: wiem, review od Jana bedzie w PR
+
+  Q5: B. sink izolowany, agregaty i przeglad w jednym try, wyjscie tylko jak
+  padnie sparksession. now z najnowszej partycji dat, odczyt przez sciezke
+  sinka z _spark_metadata, gra z samym meta/sort bez dokumentu godzinowego. ok
+
+  doprecyzowanie:
+  - w kroku agregatow nie pomijaj pojedynczych godzin. jak jedna godzina sie
+  wywali, to caly krok pada. inaczej max(hour_ts) pojedzie dalej, okno K ja
+  minie i zostanie dziura na zawsze, a nikt sie nie dowie. lepiej zeby agregaty
+  staly w miejscu i bylo to widac
+  - zeby bylo widac: log ERROR w kazdym przebiegu z licznikiem ile przebiegow
+  pod rzad agregaty padaja i od kiedy. bez tego w logach bedzie jeden
+  traceback, a potem cisza
+
+  teraz podsumuj wszystko z Q1-Q5 jak przy speedzie: moduly i co w ktorym,
+  config i zmienne, compose, testy, lista zmian w docs i kontrakcie parqueta.
+  potem kod kawalkami. kawalek 1 to tylko sink: mapowanie eventu na plaski
+  wiersz (czysta funkcja), mapInPandas, zapis parqueta z partycjami, testy. po
+  kawalku stop i komenda do testow. i naprawde kawalek, nie calosc
+
+● Ustalenia z Q1–Q5 są zamknięte. Zanim napiszę podsumowanie i pierwszy kawałek
+  kodu, czytam strukturę speeda, kontrakt Kafki w common, RUNNING.md i compose,
+  żeby trzymać się istniejących wzorców.
+
+  Searched for 5 patterns, read 9 files (ctrl+o to expand)
+
+● Mam wszystko, czego potrzebuję. Najpierw podsumowanie, potem kawałek 1.
+
+  Podsumowanie Q1–Q5 (ustalenia z poprawkami)
+
+  Moduły w src/gametrend/batch/ (czyste = bez Sparka, Mongo i Kafki):
+
+  moduł: archive.py
+  co: kolumny mastera wyprowadzone z kontraktu Kafki, to_row (event → płaski
+    wiersz), rows_frame (pandas o stałych dtype'ach), EVENT_COLUMNS /
+    KAFKA_COLUMNS
+  rodzaj: czysty
+  kawałek: 1
+  ────────────────────────────────────────
+  moduł: sink.py
+  co: Kafka → mapInPandas → coalesce(1) → parquet partitionBy(platform, date),
+    availableNow, akumulator odrzuconych
+  rodzaj: I/O
+  kawałek: 1
+  ────────────────────────────────────────
+  moduł: config.py
+  co: ustawienia z env
+  rodzaj: czysty
+  kawałek: 1 (część sinka), reszta później
+  ────────────────────────────────────────
+  moduł: hours.py
+  co: „now” z najnowszych partycji dat, zakres godzin [max(hour_ts) − K,
+    hour_start(now))
+  rodzaj: czysty
+  kawałek: 2
+  ────────────────────────────────────────
+  moduł: hourly.py
+  co: agregat jednej gry: to_observation → latest_per_bucket → visit_deltas /
+    hourly_new_visits, players ostatni, peak_players, updated, up/down; brak
+    dokumentu bez pól metryk
+  rodzaj: czysty
+  kawałek: 2
+  ────────────────────────────────────────
+  moduł: aggregate.py
+  co: odczyt przez ścieżkę sinka, okno, dropDuplicates(EVENT_COLUMNS),
+    applyInPandas
+  rodzaj: I/O
+  kawałek: 2
+  ────────────────────────────────────────
+  moduł: retention.py
+  co: hours_to_sweep(min_ts, cutoff), wybór gier do skasowania i zostających
+  rodzaj: czysty
+  kawałek: 3
+  ────────────────────────────────────────
+  moduł: mongo.py
+  co: replaceOne z upsertem per godzina w transakcji (bulk_write w sesji),
+    delete_many przeglądu bez transakcji, odczyt max(hour_ts) i min(ts)
+  rodzaj: I/O
+  kawałek: 3
+  ────────────────────────────────────────
+  moduł: loop.py, __main__.py
+  co: pętla sink → now → agregaty + przegląd (jeden try) → sleep; licznik serii
+    błędów agregatów z ERROR w każdym przebiegu; wyjście przy martwej
+    SparkSession
+  rodzaj: I/O + czysty licznik
+  kawałek: 4
+
+  Jedna godzina, która się wywali, wywala cały krok agregatów. max(hour_ts) stoi
+  wtedy w miejscu i nie powstaje dziura.
+
+  Common (Twój obszar): parse_utc i parse_date przenoszę ze speeda do
+  kafka_contract.py. Dochodzi tam field_types(), czyli typy pól wyprowadzone z
+  SCHEMA, żeby schemat parqueta nie był drugą kopią kontraktu.
+
+  Config / env:
+
+  ┌────────────────────────────────┬────────────────────────────┬──────────┐
+  │            zmienna             │         domyślnie          │    od    │
+  ├────────────────────────────────┼────────────────────────────┼──────────┤
+  │ KAFKA_BOOTSTRAP, MONGO_URI     │ z spark-env                │ jest     │
+  ├────────────────────────────────┼────────────────────────────┼──────────┤
+  │ ARCHIVE_CHECKPOINT_DIR,        │ wymagane                   │ jest w   │
+  │ MASTER_DIR                     │                            │ compose  │
+  ├────────────────────────────────┼────────────────────────────┼──────────┤
+  │ BATCH_MAX_OFFSETS_PER_TRIGGER  │ 500 000                    │ kawałek  │
+  │                                │                            │ 1        │
+  ├────────────────────────────────┼────────────────────────────┼──────────┤
+  │ BATCH_INTERVAL_S               │ 3600 (demo: ~3600 /        │ kawałek  │
+  │                                │ przyspieszenie, ręcznie)   │ 4        │
+  ├────────────────────────────────┼────────────────────────────┼──────────┤
+  │ BATCH_RECOMPUTE_HOURS (K)      │ 2                          │ kawałek  │
+  │                                │                            │ 2        │
+  ├────────────────────────────────┼────────────────────────────┼──────────┤
+  │                                │ 336 (14 d), demo np. 48;   │ kawałek  │
+  │ BATCH_RETENTION_HOURS          │ retention_cutoff odrzuca < │ 3        │
+  │                                │  25                        │          │
+  └────────────────────────────────┴────────────────────────────┴──────────┘
+
+  Compose (obszar infra, review Jana): batch dostaje restart: on-failure:5 jak
+  speed, bo wyjście przy martwej SparkSession ma restartować kontener. Nowe
+  zmienne są opcjonalne z domyślnymi wartościami w kodzie.
+
+  Testy:
+  - bez Sparka: to_row dla każdego kindu, odrzucenia, braki jako null (nie 0 ani
+    NaN), visits > 2^31 dokładnie, dtype'y; „now”, zakres godzin, agregat
+    (podwójny zestaw daje to samo, ten sam klucz z innymi wartościami w różnej
+    kolejności daje ten sam wynik, przeliczenie usuwa zniknięte pole, gra tylko
+    z meta/sort nie dostaje dokumentu), przegląd (granica cutoffu, gra bez
+    dokumentu godzinowego zostaje), licznik serii błędów;
+  - spark (w kontenerze): sink na prawdziwym DataFrame, applyInPandas.
+
+  Docs do zmiany (po Twoim potwierdzeniu, że działa):
+  - contracts/parquet-master.md: zamknięcie „Open” (układ, typy, partycje,
+    metadane Kafki) oraz reguła dla czytelników: dokładne kopie bez metadanych
+    Kafki wolno wyrzucić, ten sam klucz z różnymi wartościami rozstrzyga reguła
+    z Metric definitions, niepoprawne eventy nie trafiają do mastera.
+  - batch/README.md: sekwencja, transakcja per godzina zamiast „ONE”, przegląd
+    retencji i uzasadnienie, dlaczego bez transakcji (read_metrics wybiera per
+    gra i godzina), pętla i polityka błędów, config, code map, testy, zamknięte
+    pytanie o scheduler.
+  - common/README.md: code map (parse_utc, parse_date, field_types).
+  - infra/README.md: uzasadnienie replica setu (transakcja przeliczenia),
+    restart policy batcha.
+  - RUNNING.md: uruchomienie batcha, formuła BATCH_INTERVAL_S na demo, testy w
+    kontenerze batch.
+  - mockapi/README.md: otwarte pytanie o deduplikację rozwiązane (link do
+    kontraktu parqueta), obszar Jana.
+  - README.md (index): batch → in-progress.
+
+  Kawałek 1: sink
+
+● Update(src\gametrend\common\kafka_contract.py)
+  ⎿  Added 2 lines, removed 1 line
+       1 -"""Kafka event contract shared by the producers (ingestion) and
+         - the consumers (speed).                                        
+       1 +"""Kafka event contract shared by the producers (ingestion) and
+         + the consumers (speed, batch sink).                            
+       2  
+       3  Fields, types and topics: architecture/contracts/kafka-topics.m
+          d. One implementation, so a contract
+       4  change is made in one place.
+       5  """
+       6  
+       7  import re
+       8 +from datetime import datetime, timezone                        
+       9  
+      10  TOPIC = {"roblox": "roblox.snapshots", "steam": "steam.players"
+          }
+      11  PLATFORM_OF_TOPIC = {topic: platform for platform, topic in TOP
+          IC.items()}
+
+● Update(src\gametrend\common\kafka_contract.py)
+  ⎿  Added 26 lines
+      64          if name not in event or not check(event[name]):
+      65              return False
+      66      return all(check(event[name]) for name, check in optional.i
+          tems() if name in event)
+      67 +                                                               
+      68 +                                                               
+      69 +# type tag of each check, for consumers that need a typed layou
+         +t (batch: Parquet schema)                                      
+      70 +_TYPE_TAG = {_int: "int", _str: "str", _iso: "iso", _date: "dat
+         +e", _str_list: "str_list"}                                     
+      71 +                                                               
+      72 +                                                               
+      73 +def field_types() -> dict[str, str]:                           
+      74 +    """Every contract field -> type tag (`int`, `str`, `iso`, `
+         +date`, `str_list`), common fields first,                       
+      75 +    then in SCHEMA order. Raises ValueError if one name had two
+         + types in different kinds."""                                  
+      76 +    out = {name: _TYPE_TAG[check] for name, check in COMMON.ite
+         +ms()}                                                          
+      77 +    for required, optional in SCHEMA.values():                 
+      78 +        for name, check in {**required, **optional}.items():   
+      79 +            tag = _TYPE_TAG[check]                             
+      80 +            if out.setdefault(name, tag) != tag:               
+      81 +                raise ValueError(f"field {name!r} has two types
+         +: {out[name]} and {tag}")                                      
+      82 +    return out                                                 
+      83 +                                                               
+      84 +                                                               
+      85 +def parse_utc(value: str) -> datetime:                         
+      86 +    """Contract timestamp (`...Z`) -> aware UTC datetime. Raise
+         +s ValueError on an impossible date."""                         
+      87 +    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+         +.astimezone(timezone.utc)                                      
+      88 +                                                               
+      89 +                                                               
+      90 +def parse_date(value: str) -> datetime:                        
+      91 +    """Date-only value (`YYYY-MM-DD`) -> 00:00 UTC of that day 
+         +(conventions § Time)."""                                       
+      92 +    return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=
+         +timezone.utc)                                                  
+
+● Update(src\gametrend\speed\parse.py)
+  ⎿  Added 2 lines, removed 2 lines
+       7  import json
+       8  from collections import Counter
+       9  from dataclasses import dataclass, field
+      10 -from datetime import datetime, timezone                        
+      10 +from datetime import datetime                                  
+      11  
+      12 -from ..common.kafka_contract import PLATFORM_OF_TOPIC, is_valid
+      12 +from ..common.kafka_contract import PLATFORM_OF_TOPIC, is_valid
+         +, parse_date, parse_utc                                        
+      13  
+      14  
+      15  @dataclass(frozen=True)
+
+● Update(src\gametrend\speed\parse.py)
+  ⎿  Removed 10 lines
+      52      counts: Counter = field(default_factory=Counter)  # per kin
+          d, plus "invalid"
+      53  
+      54  
+      55 -def parse_utc(value: str) -> datetime:                         
+      56 -    """Contract timestamp (`...Z`) -> aware UTC datetime. Raise
+         -s ValueError on an impossible date."""                         
+      57 -    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+         -.astimezone(timezone.utc)                                      
+      58 -                                                               
+      59 -                                                               
+      60 -def parse_date(value: str) -> datetime:                        
+      61 -    """Date-only value (`YYYY-MM-DD`) -> 00:00 UTC of that day 
+         -(conventions § Time)."""                                       
+      62 -    return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=
+         -timezone.utc)                                                  
+      63 -                                                               
+      64 -                                                               
+      55  def _meta_fields(platform: str, event: dict) -> dict:
+      56      out = {"name": event["name"]}
+      57      if platform == "roblox":
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Write(src\gametrend\batch\archive.py)
+  ⎿  Wrote 97 lines to src\gametrend\batch\archive.py
+      1 """Kafka record -> one flat row of the Parquet master dataset (ar
+        chitecture/contracts/parquet-master.md).
+      2
+      3 Pure logic, no Spark: the sink (sink.py) calls `map_frames` insid
+        e `mapInPandas`. Validation is the shared
+      4 contract check (gametrend.common.kafka_contract); the columns are
+         derived from it, so the layout is not a
+      5 second copy of the contract.
+      6
+      7 Layout: one wide dataset for both topics. Columns: `platform`, ev
+     … +91 lines (~4 KB) (ctrl+o to expand)
+
+● Write(src\gametrend\batch\__init__.py)
+  ⎿  Wrote 1 line to src\gametrend\batch\__init__.py
+      1 (No content)
+
+● Write(src\gametrend\batch\config.py)
+  ⎿  Wrote 39 lines to src\gametrend\batch\config.py
+      1 """Settings of the batch service, read from the environment (set
+        in docker-compose.yml)."""
+      2
+      3 import os
+      4 from dataclasses import dataclass
+      5
+      6 # Bounds one micro-batch of the sink: the first run after a long
+        pause (up to the 72 h Kafka retention)
+      7 # is cut into several micro-batches instead of one task over mill
+        ions of events. With coalesce(1) each
+     … +32 lines (ctrl+o to expand)
+
+● Write(src\gametrend\batch\sink.py)
+  ⎿  Wrote 66 lines to src\gametrend\batch\sink.py
+      1 """Kafka -> Parquet master dataset: Structured Streaming with the
+         availableNow trigger.
+      2
+      3 Thin I/O layer; the record -> row logic is in archive.py. Reads b
+        oth topics from its own checkpoint (never
+      4 shared with speed), drops records that fail the contract (counted
+        ), writes one file per (platform, date) per
+      5 micro-batch (coalesce(1)) through the Parquet file sink, whose `_
+        spark_metadata` log lets readers of
+      6 MASTER_DIR see only committed files. Design: architecture/batch/R
+     … +61 lines (~2 KB) (ctrl+o to expand)
+
+● Update(tests\common\test_kafka_contract.py)
+  ⎿  Added 8 lines, removed 2 lines
+       1 -"""The Kafka event contract shared by ingestion and speed (arch
+         -itecture/contracts/kafka-topics.md)."""                        
+       1 +"""The Kafka event contract shared by ingestion, speed and the 
+         +batch sink (architecture/contracts/kafka-topics.md)."""        
+       2  
+       3 -from gametrend.common.kafka_contract import PLATFORM_OF_TOPIC, 
+         -TOPIC, is_valid                                                
+       3 +from datetime import datetime, timezone                        
+       4  
+       5 +import pytest                                                  
+       6 +                                                               
+       7 +from gametrend.common import kafka_contract                    
+       8 +from gametrend.common.kafka_contract import (PLATFORM_OF_TOPIC,
+         + TOPIC, field_types, is_valid, parse_date,                     
+       9 +                                             parse_utc)        
+      10 +                                                               
+      11  TS = "2026-11-06T12:00:00.000Z"
+      12  
+      13  
+● Update(tests\common\test_kafka_contract.py)
+  ⎿  Added 32 lines
+      46  def test_topic_platform_maps_are_inverse():
+      47      assert TOPIC == {"roblox": "roblox.snapshots", "steam": "st
+          eam.players"}
+      48      assert {PLATFORM_OF_TOPIC[t]: t for t in PLATFORM_OF_TOPIC}
+           == TOPIC
+      49 +                                                               
+      50 +                                                               
+      51 +def test_field_types_cover_every_field_common_first():         
+      52 +    types = field_types()                                      
+      53 +    assert list(types)[:3] == ["kind", "ts", "id"]             
+      54 +    assert types["playing"] == "int"  # in `game` and `sort`, o
+         +ne type                                                        
+      55 +    assert types["visits"] == "int"                            
+      56 +    assert types["updated"] == "iso"                           
+      57 +    assert types["released"] == "date"                         
+      58 +    assert types["genres"] == "str_list"                       
+      59 +    assert types["country"] == "str"                           
+      60 +    fields = {name for required, optional in kafka_contract.SCH
+         +EMA.values() for name in {**required, **optional}}             
+      61 +    assert set(types) == fields | {"kind", "ts", "id"}         
+      62 +                                                               
+      63 +                                                               
+      64 +def test_field_types_reject_one_name_with_two_types(monkeypatch
+         +):                                                             
+      65 +    schema = dict(kafka_contract.SCHEMA)                       
+      66 +    schema[("steam", "players")] = ({"players": kafka_contract.
+         +_str}, {})                                                     
+      67 +    schema[("roblox", "votes")] = ({"players": kafka_contract._
+         +int}, {})                                                      
+      68 +    monkeypatch.setattr(kafka_contract, "SCHEMA", schema)      
+      69 +    with pytest.raises(ValueError, match="players"):           
+      70 +        field_types()                                          
+      71 +                                                               
+      72 +                                                               
+      73 +def test_parse_utc_and_parse_date():                           
+      74 +    assert parse_utc(TS) == datetime(2026, 11, 6, 12, 0, tzinfo
+         +=timezone.utc)                                                 
+      75 +    assert parse_utc(TS).tzinfo is not None                    
+      76 +    assert parse_date("2025-02-26") == datetime(2025, 2, 26, tz
+         +info=timezone.utc)                                             
+      77 +    with pytest.raises(ValueError):                            
+      78 +        parse_utc("2026-02-30T12:00:00.000Z")  # passes the con
+         +tract regex, no real date                                      
+      79 +    with pytest.raises(ValueError):                            
+      80 +        parse_date("2025-02-30")                               
+
+● Write(tests\batch\__init__.py)
+  ⎿  Wrote 1 line to tests\batch\__init__.py
+      1 (No content)
+
+● Write(tests\batch\helpers.py)
+  ⎿  Wrote 32 lines to tests\batch\helpers.py
+       1 import json
+       2
+       3 RT = "roblox.snapshots"
+       4 ST = "steam.players"
+       5 TS = "2026-11-06T13:01:00.000Z"
+       6 UPDATED = "2026-11-01T08:00:00.000Z"
+       7
+       8
+       9 def game(gid=1, ts=TS, playing=10, visits=100, favorites=1, upda
+         ted=UPDATED):
+     … +23 lines (ctrl+o to expand)
+
+● Write(tests\batch\test_archive.py)
+  ⎿  Wrote 120 lines to tests\batch\test_archive.py
+       1 """Kafka record -> master row, without Spark (architecture/contr
+         acts/parquet-master.md)."""
+       2
+       3 import json
+       4 from datetime import date, datetime, timezone
+       5
+       6 import pandas as pd
+       7
+       8 from gametrend.batch.archive import (COLUMNS, EVENT_COLUMNS, KAF
+         KA_COLUMNS, SPARK_SCHEMA, map_frames, rows_frame,
+     … +112 lines (ctrl+o to expand)
+
+● Write(tests\batch\test_config.py)
+  ⎿  Wrote 26 lines to tests\batch\test_config.py
+       1 import pytest
+       2
+       3 from gametrend.batch.config import DEFAULT_MAX_OFFSETS_PER_TRIGG
+         ER, Settings, settings_from_env
+       4
+       5 ENV = {"KAFKA_BOOTSTRAP": "kafka:9092", "ARCHIVE_CHECKPOINT_DIR"
+         : "/c", "MASTER_DIR": "/m"}
+       6
+       7
+       8 def test_settings_from_env_with_defaults():
+     … +18 lines (ctrl+o to expand)
+
+● Zostały testy sparkowe sinka. Pliki w trybie streamingu zastępują w nich
+  Kafkę.
+
+● Write(tests\batch\test_sink_spark.py)
+  ⎿  Wrote 67 lines to tests\batch\test_sink_spark.py
+       1 """The sink on a real (local) Spark stream; a file source stands
+          in for Kafka. Runs in the Spark image: pytest -m spark."""
+       2
+       3 import pytest
+       4
+       5 from gametrend.batch.config import Settings
+       6 from gametrend.batch.sink import run_sink
+       7
+       8 from .helpers import RT, ST, game, steam_meta, steam_players, vo
+         tes
+     … +59 lines (ctrl+o to expand)
+
+● Kawałek 1, czyli sam sink, jest napisany. Testów nie uruchamiałem, komendy są
+  niżej.
+
+  Zmiany w common (Twój obszar):
+  - parse_utc i parse_date są przeniesione do kafka_contract.py
+    (src/gametrend/common/kafka_contract.py). speed/parse.py
+    (src/gametrend/speed/parse.py) importuje je stamtąd, a jego zachowanie się
+    nie zmienia.
+  - Doszło field_types(): typy pól liczone z SCHEMA. Jeśli ta sama nazwa pola ma
+    w dwóch kindach różne typy, rzuca ValueError.
+
+  Batch:
+  - archive.py (src/gametrend/batch/archive.py) to czysta logika:
+    - kolumny są wyprowadzone z kontraktu: platform, pola z Kafki,
+      kafka_partition, kafka_offset, date;
+    - EVENT_COLUMNS to kolumny eventu bez metadanych Kafki i bez date; to jest
+      zbiór do dropDuplicates w kawałku 2;
+    - to_row zamienia event na płaski wiersz albo zwraca None dla niepoprawnego;
+    - rows_frame buduje ramkę pandas: liczby jako Int64, czasy jako
+      datetime64[ns, UTC], brak to null;
+    - map_frames to funkcja dla mapInPandas, która zlicza odrzucone.
+  - sink.py (src/gametrend/batch/sink.py) to cienkie I/O: Kafka → mapInPandas →
+    coalesce(1) → plikowy sink parquet z partitionBy(platform, date) i
+    availableNow. Odrzucone liczy akumulator. run_sink zwraca SinkReport z
+    liczbą przeczytanych, odrzuconych i zapisanych.
+  - config.py (src/gametrend/batch/config.py) czyta KAFKA_BOOTSTRAP,
+    ARCHIVE_CHECKPOINT_DIR, MASTER_DIR oraz BATCH_MAX_OFFSETS_PER_TRIGGER
+    (domyślnie 500 000).
+
+  Testy:
+  - tests/batch/test_archive.py: każdy kind; niepoprawne eventy (inny topik,
+    zepsuty JSON, dodatkowe pole, kind Steama na topiku Robloxa, 2026-02-30);
+    date na granicy północy; dtype'y; visits = 2^53 + 1 dokładnie; brak to
+    pd.NA/NaT/None, a prawdziwe 0 zostaje zerem; pusta ramka.
+  - tests/batch/test_config.py: wymagane zmienne, wartość domyślna, nadpisanie,
+    odrzucenie wartości < 1.
+  - tests/common/test_kafka_contract.py: field_types (pokrycie pól i konflikt
+    typów), parse_utc/parse_date (w tym niemożliwa data).
+  - tests/batch/test_sink_spark.py, oznaczony spark: sink na prawdziwym
+    strumieniu, gdzie plikowe źródło zastępuje Kafkę. Sprawdza _spark_metadata,
+    partycje, typy w parquecie, nulle, licznik odrzuconych i to, że drugi
+    przebieg przez checkpoint bierze tylko nowe rekordy.
+
+  Do sprawdzenia przy teście sparkowym:
+  - Akumulator w mapInPandas powinien zliczać w workerach Pythona. Jeśli test
+    pokaże invalid=0, to właśnie on.
+  - coalesce na strumieniu powinien przejść.
+
+  Komendy:
+
+  Lokalnie (dorzuciłem tests/speed, żeby sprawdzić przeniesienie parse_utc):
+  uv run pytest tests/batch tests/common tests/speed -m "not spark"
+
+  W kontenerze, po docker compose --profile spark build, jeśli obraz jest stary:
+  docker compose run --rm --no-deps batch pytest -m spark tests/batch
+
+  Drobiazgi:
+  - Puste src/gametrend/batch/.gitkeep i tests/batch/.gitkeep możesz usunąć, tak
+    jak przy speedzie.
+  - Jesteś na gałęzi feat/ingestion z niezacommitowanym speedem. Według
+    AGENTS.md batch powinien iść na osobnej gałęzi batch/..., ale zależy od
+    niezmergowanych zmian w common, więc decyzja należy do Ciebie.
+  - SparkSession z spark.sql.session.timeZone=UTC ustawię w __main__ w kawałku z
+    pętlą.
+
+  Docs na razie zostawiam. Lista jest w podsumowaniu wyżej, a uaktualnię je, gdy
+  potwierdzisz, że sink działa.
+
+> Dobra sprawdziłem i wygląda okej. Zaimplementuj resztę do końca i
+  zweryfikuję.
+
+● Rozumiem: kawałki 2–4 naraz (agregaty, retencja/Mongo, pętla). Najpierw czytam
+  funkcje z common, których użyję.
+
+  Searched for 2 patterns, read 2 files (ctrl+o to expand)
+
+● Mam już wszystko, czego potrzeba. Spark w applyInPandas zwraca nullable bigint
+  jako float64, więc czasy przekazuję jako epoch-mikrosekundy, a liczby
+  całkowite konwertuję z powrotem z kontrolą; id, up i down trafiają do Mongo
+  jako Int64. · summary
+
+● Write(src\gametrend\batch\hours.py)
+  ⎿  Wrote 79 lines to src\gametrend\batch\hours.py
+       1 """Which hours to compute, and "now" of the master dataset. Pure
+          logic.
+       2
+       3 "Now" is data time: the latest event `ts` in Parquet (architectu
+         re/contracts/conventions.md#time).
+       4 Range of a run: closed hours from (latest hour in game_metrics_h
+         ourly - K) up to the open hour of "now",
+       5 derived from MongoDB itself, without a separate state file (arch
+         itecture/batch/README.md).
+       6 """
+     … +73 lines (ctrl+o to expand)
+
+● Write(src\gametrend\batch\hourly.py)
+  ⎿  Wrote 156 lines to src\gametrend\batch\hourly.py
+      1 """Hourly aggregates of one game (game_metrics_hourly). Pure logi
+        c, no Spark.
+      2
+      3 Fields and semantics: architecture/contracts/mongodb-collections.
+        md#game_metrics_hourly; the metric
+      4 functions come from common, called as described in architecture/c
+        ommon/README.md.
+      5
+      6 The Spark side (aggregate.py) passes the events of one game for t
+        he hours being computed plus the hour
+     … +150 lines (ctrl+o to expand)
+
+● Update(src\gametrend\batch\hourly.py)
+  ⎿  Added 3 lines, removed 2 lines
+      101          new_visits = hourly_new_visits(slot["deltas"])
+      102          if new_visits is not None:
+      103              values["new_visits"] = new_visits
+      104 -        last_game = _latest(slot["game"], key=lambda e: (e["ts
+          -"], e["updated"]))                                            
+      105 -        if last_game is not None and last_game["updated"] is n
+          -ot None:                                                      
+      104 +        last_game = _latest([e for e in slot["game"] if e["upd
+          +ated"] is not None],                                          
+      105 +                            key=lambda e: (e["ts"], e["updated
+          +"]))                                                          
+      106 +        if last_game is not None:                             
+      107              values["updated"] = last_game["updated"]
+      108          last_votes = _latest([e for e in slot["votes"] if e["u
+           p"] is not None and e["down"] is not None],
+      109                               key=lambda e: (e["ts"], e["up"], 
+           e["down"]))
+
+● Update(src\gametrend\batch\hourly.py)
+  ⎿  Removed 3 lines
+      152      for doc in docs:
+      153          out.setdefault(doc["hour_ts"], []).append(doc)
+      154      return out
+      155 -                                                              
+      156 -                                                              
+      157 -__all__ = ["HOUR", "aggregate_game", "aggregate_frame", "to_do
+          -cument", "group_by_hour", "frame_events", "to_int"]           
+
+● Update(src\gametrend\batch\hourly.py)
+  ⎿  Added 1 line, removed 1 line
+      12  
+      13  from ..common.metrics import Observation, hour_start, hourly_ne
+          w_visits, latest_per_bucket, visit_deltas
+      14  from ..common.normalize import to_python
+      15 -from .hours import HOUR, from_micros, to_micros                
+      15 +from .hours import from_micros, to_micros                      
+      16  
+      17  # Columns aggregate.py hands over per game; timestamps as epoch
+           microseconds (no time-zone conversion)
+      18  INPUT_COLUMNS = ("platform", "id", "kind", "ts_us", "playing", 
+          "players", "visits", "updated_us", "up", "down")
+
+● Write(src\gametrend\batch\retention.py)
+  ⎿  Wrote 35 lines to src\gametrend\batch\retention.py
+       1 """Retention sweep of game_metrics. Pure logic.
+       2
+       3 Runs every cycle, independently of the hours being recomputed, o
+         ver every hour older than the cutoff
+       4 (common.retention.retention_cutoff) that still has 5-minute docu
+         ments. It deletes the 5-minute documents of
+       5 a (game, hour) only when that game has a game_metrics_hourly doc
+         ument for that hour; the others are kept
+       6 (and counted), so data is never lost when an hourly aggregate is
+          missing.
+     … +29 lines (ctrl+o to expand)
+
+● Write(src\gametrend\batch\mongo.py)
+  ⎿  Wrote 89 lines to src\gametrend\batch\mongo.py
+       1 """MongoDB I/O of batch: hourly writes (one transaction per hour
+         ) and the retention sweep (no transaction).
+       2
+       3 Thin layer; decisions are in hourly.py and retention.py. Design:
+          architecture/batch/README.md.
+       4 """
+       5
+       6 from dataclasses import dataclass
+       7 from datetime import datetime
+       8
+     … +81 lines (ctrl+o to expand)
+
+● Write(src\gametrend\batch\aggregate.py)
+  ⎿  Wrote 79 lines to src\gametrend\batch\aggregate.py
+      1 """Spark side of the hourly aggregates: read the master dataset,
+        find "now", compute hours per game.
+      2
+      3 Thin I/O; the per-game logic is hourly.py, the hour range is hour
+        s.py. Reads MASTER_DIR through the file
+      4 sink's `_spark_metadata` log (spark.read.parquet on the sink path
+        ), so only committed files are seen.
+      5 Timestamps cross the pandas boundary as epoch microseconds, so no
+         session or local time zone is involved.
+      6 """
+     … +73 lines (ctrl+o to expand)
+
+● Napisane są agregaty (hours.py, hourly.py, aggregate.py) i retencja
+  (retention.py, mongo.py). Teraz config, pętla i __main__, potem testy.
+
+● Write(src\gametrend\batch\config.py)
+  ⎿  Added 39 lines, removed 2 lines
+       2  
+       3  import os
+       4  from dataclasses import dataclass
+       5 +from datetime import timedelta                                 
+       6  
+       7 +from ..common.retention import GAME_METRICS_RETENTION, MIN_RETE
+         +NTION                                                          
+       8 +                                                               
+       9 +DATABASE = "gametrend"                                         
+      10  # Bounds one micro-batch of the sink: the first run after a lon
+          g pause (up to the 72 h Kafka retention)
+      11  # is cut into several micro-batches instead of one task over mi
+          llions of events. With coalesce(1) each
+      12  # micro-batch writes one file per (platform, date), so larger m
+          eans fewer files.
+      13  DEFAULT_MAX_OFFSETS_PER_TRIGGER = 500_000
+      14 +# Wall-clock pause between cycles (scheduling, not processing l
+         +ogic). For an accelerated replay set                           
+      15 +# about 3600 / acceleration by hand (architecture/RUNNING.md). 
+      16 +DEFAULT_INTERVAL_S = 3600                                      
+      17 +# Hours recomputed behind the latest hourly aggregate, for late
+         + events (architecture/batch/README.md)                         
+      18 +DEFAULT_RECOMPUTE_HOURS = 2                                    
+      19 +DEFAULT_RETENTION_HOURS = int(GAME_METRICS_RETENTION / timedelt
+         +a(hours=1))                                                    
+      20  
+      21  
+      22  @dataclass(frozen=True)
+      23  class Settings:
+      24      kafka_bootstrap: str
+      25 +    mongo_uri: str                                             
+      26      checkpoint_dir: str
+      27      master_dir: str
+      28      max_offsets_per_trigger: int = DEFAULT_MAX_OFFSETS_PER_TRIG
+          GER
+      29 +    interval_s: float = DEFAULT_INTERVAL_S                     
+      30 +    recompute_hours: int = DEFAULT_RECOMPUTE_HOURS             
+      31 +    retention_hours: int = DEFAULT_RETENTION_HOURS             
+      32 +    database: str = DATABASE                                   
+      33  
+      34      def __post_init__(self):
+      35          if self.max_offsets_per_trigger < 1:
+      36              raise ValueError(f"max_offsets_per_trigger must be 
+          >= 1, got {self.max_offsets_per_trigger}")
+      37 +        if self.interval_s <= 0:                               
+      38 +            raise ValueError(f"interval_s must be > 0, got {sel
+         +f.interval_s}")                                                
+      39 +        if self.recompute_hours < 0:                           
+      40 +            raise ValueError(f"recompute_hours must be >= 0, go
+         +t {self.recompute_hours}")                                     
+      41 +        if self.retention < MIN_RETENTION:                     
+      42 +            raise ValueError(f"retention_hours {self.retention_
+         +hours} is below the minimum {MIN_RETENTION}")                  
+      43  
+      44 +    @property                                                  
+      45 +    def recompute(self) -> timedelta:                          
+      46 +        return timedelta(hours=self.recompute_hours)           
+      47  
+      48 +    @property                                                  
+      49 +    def retention(self) -> timedelta:                          
+      50 +        return timedelta(hours=self.retention_hours)           
+      51 +                                                               
+      52 +                                                               
+      53  def _required(env, name: str) -> str:
+      54      value = env.get(name)
+      55      if not value:
+     ...
+      57      return value
+      58  
+      59  
+      60 +def _optional(env, name: str, default, convert=int):           
+      61 +    value = env.get(name)                                      
+      62 +    return convert(value) if value else default                
+      63 +                                                               
+      64 +                                                               
+      65  def settings_from_env(env=None) -> Settings:
+      66      env = os.environ if env is None else env
+      33 -    max_offsets = env.get("BATCH_MAX_OFFSETS_PER_TRIGGER")     
+      67      return Settings(
+      68          kafka_bootstrap=_required(env, "KAFKA_BOOTSTRAP"),
+      69 +        mongo_uri=_required(env, "MONGO_URI"),                 
+      70          checkpoint_dir=_required(env, "ARCHIVE_CHECKPOINT_DIR")
+          ,
+      71          master_dir=_required(env, "MASTER_DIR"),
+      38 -        max_offsets_per_trigger=int(max_offsets) if max_offsets
+         - else DEFAULT_MAX_OFFSETS_PER_TRIGGER,                         
+      72 +        max_offsets_per_trigger=_optional(env, "BATCH_MAX_OFFSE
+         +TS_PER_TRIGGER", DEFAULT_MAX_OFFSETS_PER_TRIGGER),             
+      73 +        interval_s=_optional(env, "BATCH_INTERVAL_S", DEFAULT_I
+         +NTERVAL_S, float),                                             
+      74 +        recompute_hours=_optional(env, "BATCH_RECOMPUTE_HOURS",
+         + DEFAULT_RECOMPUTE_HOURS),                                     
+      75 +        retention_hours=_optional(env, "BATCH_RETENTION_HOURS",
+         + DEFAULT_RETENTION_HOURS),                                     
+      76      )
+
+● Update(src\gametrend\batch\aggregate.py)
+  ⎿  Added 25 lines
+      53      return min(values) if values else None
+      54  
+      55  
+      56 +class SparkMaster:                                             
+      57 +    """The master dataset as the hourly step sees it (loop.py);
+         + re-read on every call so new files count."""                  
+      58 +                                                               
+      59 +    def __init__(self, spark, master_dir: str):                
+      60 +        self.spark = spark                                     
+      61 +        self.master_dir = master_dir                           
+      62 +                                                               
+      63 +    def _read(self):                                           
+      64 +        if not has_data(self.master_dir):                      
+      65 +            return None, {}                                    
+      66 +        return read_master(self.spark, self.master_dir), list_p
+         +artitions(self.master_dir)                                     
+      67 +                                                               
+      68 +    def latest_ts(self) -> dict[str, datetime | None]:         
+      69 +        master, partitions = self._read()                      
+      70 +        return {} if master is None else latest_ts(master, part
+         +itions)                                                        
+      71 +                                                               
+      72 +    def earliest_ts(self) -> datetime | None:                  
+      73 +        master, partitions = self._read()                      
+      74 +        return None if master is None else earliest_ts(master, 
+         +partitions)                                                    
+      75 +                                                               
+      76 +    def compute(self, hours: list[datetime]) -> list[dict]:    
+      77 +        master, _ = self._read()                               
+      78 +        return [] if master is None else compute_hours(master, 
+         +hours)                                                         
+      79 +                                                               
+      80 +                                                               
+      81  def compute_hours(master, hours: list[datetime]) -> list[dict]:
+      82      """game_metrics_hourly documents of `hours` (consecutive), 
+          from the events of `hours` plus the hour before.
+      83  
+
+● Write(src\gametrend\batch\loop.py)  ⎿  Wrote 125 lines to src\gametrend\batch\loop.py
+       1 """The batch cycle: sink -> "now" -> hourly aggregates -> retent
+         ion sweep, then a pause.
+       2
+       3 Failure policy (architecture/batch/README.md):
+       4 - the sink is isolated: if the aggregates fail, the sink still a
+         rchives on the next cycle (Kafka keeps
+       5   events only 72 h, aggregates can always be recomputed from Par
+         quet);
+       6 - the aggregates and the sweep share one step: the sweep only ru
+         ns after the aggregates succeeded. One
+     … +119 lines (ctrl+o to expand)
+
+● Write(src\gametrend\batch\__main__.py)
+  ⎿  Wrote 61 lines to src\gametrend\batch\__main__.py
+       1 """Entry point of the batch service: python -m gametrend.batch (
+         docker-compose.yml, profile spark)."""
+       2
+       3 import logging
+       4 import sys
+       5 import time
+       6 from datetime import datetime, timezone
+       7
+       8 from pymongo import MongoClient
+       9
+     … +52 lines (ctrl+o to expand)
+
+● Update(docker-compose.yml)
+  ⎿  Added 7 lines
+      138    batch:
+      139      <<: *spark
+      140      command: ["python", "-m", "gametrend.batch"]
+      141 +    # batch logs step failures and keeps cycling; it exits onl
+          +y when its SparkSession is dead, and then                     
+      142 +    # resumes from the sink checkpoint and the hourly aggregat
+          +es already in MongoDB.                                        
+      143 +    restart: on-failure:5                                     
+      144      environment:
+      145        <<: *spark-env
+      146        SPARK_DRIVER_MEMORY: 1500m
+      147        ARCHIVE_CHECKPOINT_DIR: /data/checkpoints/archive
+      148        MASTER_DIR: /data/master
+      149 +      # Optional, defaults in src/gametrend/batch/config.py. A
+          +ccelerated replay: BATCH_INTERVAL_S ~ 3600 / speed,           
+      150 +      # BATCH_RETENTION_HOURS e.g. 48 (minimum 25).           
+      151 +      BATCH_INTERVAL_S: ${BATCH_INTERVAL_S:-3600}             
+      152 +      BATCH_RETENTION_HOURS: ${BATCH_RETENTION_HOURS:-336}    
+      153      mem_limit: 2560m
+      154      ports:
+      155        - "127.0.0.1:4041:4040"    # Spark UI
+
+  Read 1 file (ctrl+o to expand)
+
+● Update(.env.example)
+  ⎿  Added 5 lines
+      29  INGEST_ROBLOX_COUNTRIES=us,br,pl
+      30  # ingestion: divides every polling interval; set it to the mock
+          's REPLAY_SPEED when replaying faster
+      31  INGEST_SPEED=1
+      32 +                                                               
+      33 +# batch (read by docker compose for the batch service): seconds
+         + between cycles, about 3600 / REPLAY_SPEED                     
+      34 +BATCH_INTERVAL_S=3600                                          
+      35 +# batch: game_metrics retention in hours (336 = 14 days; e.g. 4
+         +8 for the demo, minimum 25)                                    
+      36 +BATCH_RETENTION_HOURS=336                                      
+
+● Update(tests\batch\test_sink_spark.py)
+  ⎿  Added 1 line, removed 1 line
+      26      source_dir = tmp_path / "source"
+      27      spark.createDataFrame(records, SOURCE_SCHEMA).write.mode("a
+          ppend").parquet(str(source_dir))
+      28      source = spark.readStream.schema(SOURCE_SCHEMA).parquet(str
+          (source_dir))
+      29 -    settings = Settings("unused", str(tmp_path / "checkpoint"),
+         - str(tmp_path / "master"))                                     
+      29 +    settings = Settings("unused", "unused", str(tmp_path / "che
+         +ckpoint"), str(tmp_path / "master"))                           
+      30      return run_sink(spark, settings, source=source)
+      31  
+      32  
+
+● Write(tests\batch\test_config.py)
+  ⎿  Added 26 lines, removed 7 lines
+       1 +from datetime import timedelta                                 
+       2 +                                                               
+       3  import pytest
+       4  
+       3 -from gametrend.batch.config import DEFAULT_MAX_OFFSETS_PER_TRIG
+         -GER, Settings, settings_from_env                               
+       5 +from gametrend.batch.config import (DEFAULT_INTERVAL_S, DEFAULT
+         +_MAX_OFFSETS_PER_TRIGGER, DEFAULT_RECOMPUTE_HOURS,             
+       6 +                                    Settings, settings_from_env
+         +)                                                              
+       7  
+       5 -ENV = {"KAFKA_BOOTSTRAP": "kafka:9092", "ARCHIVE_CHECKPOINT_DIR
+         -": "/c", "MASTER_DIR": "/m"}                                   
+       8 +ENV = {"KAFKA_BOOTSTRAP": "kafka:9092", "MONGO_URI": "mongodb:/
+         +/m", "ARCHIVE_CHECKPOINT_DIR": "/c",                           
+       9 +       "MASTER_DIR": "/m"}                                     
+      10  
+      11  
+      12  def test_settings_from_env_with_defaults():
+      13      s = settings_from_env(ENV)
+      10 -    assert (s.kafka_bootstrap, s.checkpoint_dir, s.master_dir) 
+         -== ("kafka:9092", "/c", "/m")                                  
+      14 +    assert (s.kafka_bootstrap, s.mongo_uri, s.checkpoint_dir, s
+         +.master_dir) == ("kafka:9092", "mongodb://m", "/c", "/m")      
+      15      assert s.max_offsets_per_trigger == DEFAULT_MAX_OFFSETS_PER
+          _TRIGGER
+      16 +    assert s.interval_s == DEFAULT_INTERVAL_S == 3600          
+      17 +    assert s.recompute == timedelta(hours=DEFAULT_RECOMPUTE_HOU
+         +RS)                                                            
+      18 +    assert s.retention == timedelta(days=14)                   
+      19  
+      20  
+      14 -def test_max_offsets_override():                               
+      15 -    assert settings_from_env({**ENV, "BATCH_MAX_OFFSETS_PER_TRI
+         -GGER": "1000"}).max_offsets_per_trigger == 1000                
+      21 +def test_overrides():                                          
+      22 +    s = settings_from_env({**ENV, "BATCH_MAX_OFFSETS_PER_TRIGGE
+         +R": "1000", "BATCH_INTERVAL_S": "60.5",                        
+      23 +                           "BATCH_RECOMPUTE_HOURS": "0", "BATCH
+         +_RETENTION_HOURS": "48"})                                      
+      24 +    assert (s.max_offsets_per_trigger, s.interval_s, s.recomput
+         +e_hours, s.retention_hours) == (1000, 60.5, 0, 48)             
+      25  
+      26  
+      27 +def test_empty_optional_variable_means_default():              
+      28 +    assert settings_from_env({**ENV, "BATCH_INTERVAL_S": ""}).i
+         +nterval_s == DEFAULT_INTERVAL_S                                
+      29 +                                                               
+      30 +                                                               
+      31  @pytest.mark.parametrize("missing", sorted(ENV))
+      32  def test_required_variables(missing):
+      33      with pytest.raises(ValueError, match=missing):
+      34          settings_from_env({k: v for k, v in ENV.items() if k !=
+           missing})
+      35  
+      36  
+      24 -def test_max_offsets_must_be_positive():                       
+      37 +@pytest.mark.parametrize("field, value", [("max_offsets_per_tri
+         +gger", 0), ("interval_s", 0),                                  
+      38 +                                          ("recompute_hours", -
+         +1), ("retention_hours", 24)])                                  
+      39 +def test_invalid_values(field, value):                         
+      40      with pytest.raises(ValueError):
+      26 -        Settings("k", "/c", "/m", max_offsets_per_trigger=0)   
+      41 +        Settings("k", "m", "/c", "/m", **{field: value})       
+      42 +                                                               
+      43 +                                                               
+      44 +def test_retention_minimum_is_allowed():                       
+      45 +    assert Settings("k", "m", "/c", "/m", retention_hours=25).r
+         +etention == timedelta(hours=25)                                
+
+● Write(tests\batch\test_hours.py)
+  ⎿  Wrote 76 lines to tests\batch\test_hours.py
+      1 from datetime import date, datetime, timedelta, timezone
+      2
+      3 import pytest
+      4
+      5 from gametrend.batch.hours import (chunks, data_now, from_micros,
+         hours_to_compute, partition_dates, to_micros)
+      6
+      7
+      8 def t(day: int, hh: int, mm: int = 0, ss: int = 0) -> datetime:
+      9     return datetime(2026, 11, day, hh, mm, ss, tzinfo=timezone.ut
+     … +68 lines (~2 KB) (ctrl+o to expand)
+
+● Piszę testy czystej logiki: agregat godzinowy, retencja, Mongo na fake'ach i
+  pętla.
+
+● Write(tests\batch\test_hourly.py)
+  ⎿  Wrote 169 lines to tests\batch\test_hourly.py
+       1 """Hourly aggregates of one game, without Spark (game_metrics_ho
+         urly, metric definitions)."""
+       2
+       3 import random
+       4 from datetime import datetime, timezone
+       5
+       6 import numpy as np
+       7 import pandas as pd
+       8 import pytest
+       9
+     … +160 lines (ctrl+o to expand)
+
+● Write(tests\batch\test_retention.py)
+  ⎿  Wrote 40 lines to tests\batch\test_retention.py
+       1 from datetime import datetime, timedelta, timezone
+       2
+       3 import pytest
+       4
+       5 from gametrend.batch.retention import hours_to_sweep, split_ids
+       6 from gametrend.common.retention import retention_cutoff
+       7
+       8
+       9 def t(day: int, hh: int, mm: int = 0) -> datetime:
+      10     return datetime(2026, 11, day, hh, mm, tzinfo=timezone.utc)
+     … +30 lines (ctrl+o to expand)
+
+● Write(tests\batch\test_mongo.py)
+  ⎿  Wrote 137 lines to tests\batch\test_mongo.py
+       1 """BatchStore against in-memory fakes of the pymongo calls it us
+         es (no MongoDB)."""
+       2
+       3 from datetime import datetime, timezone
+       4
+       5 from bson.int64 import Int64
+       6
+       7 from gametrend.batch.mongo import GAME_METRICS, GAME_METRICS_HOU
+         RLY, BatchStore, replace_ops
+       8
+     … +129 lines (ctrl+o to expand)
+
+● Write(tests\batch\test_loop.py)
+  ⎿  Wrote 160 lines to tests\batch\test_loop.py
+      1 """The batch cycle with fake collaborators (no Spark, no MongoDB)
+        ."""
+      2
+      3 from datetime import datetime, timedelta, timezone
+      4
+      5 import pytest
+      6
+      7 from gametrend.batch.loop import (HOURS_PER_JOB, FailureStreak, H
+        ourlyReport, SparkDead, hourly_step, run_cycle,
+      8                                   run_forever)
+     … +152 lines (ctrl+o to expand)
+
+● Write(tests\batch\test_aggregate_spark.py)
+  ⎿  Wrote 78 lines to tests\batch\test_aggregate_spark.py
+      1 """Sink -> master -> hourly documents on a real (local) Spark. Ru
+        ns in the Spark image: pytest -m spark."""
+      2
+      3 from datetime import datetime, timezone
+      4
+      5 import pytest
+      6
+      7 from gametrend.batch.aggregate import SparkMaster
+      8 from gametrend.batch.config import Settings
+      9 from gametrend.batch.sink import run_sink
+     … +69 lines (ctrl+o to expand)
+
+● Kawałki 2–4 są napisane: agregaty, retencja, pętla i compose. Testów nie
+  odpalałem, komendy są niżej.
+
+  Kod:
+
+  plik: hours.py (src/gametrend/batch/hours.py)
+  co robi: wylicza „now” (najnowszy ts w danych), zakres godzin [max(hour_ts) −
+    K, hour_start(now)) i paczki godzin do przeliczenia
+  ────────────────────────────────────────
+  plik: hourly.py (src/gametrend/batch/hourly.py)
+  co robi: liczy agregat godzinowy jednej gry; nie tworzy dokumentu dla godziny
+    bez pól metryk
+  ────────────────────────────────────────
+  plik: aggregate.py (src/gametrend/batch/aggregate.py)
+  co robi: czyta parqueta ze ścieżki sinka, usuwa dokładne kopie (bez offsetów
+    Kafki) i liczy godziny przez applyInPandas, po 24 godziny na jeden job
+  ────────────────────────────────────────
+  plik: retention.py (src/gametrend/batch/retention.py), mongo.py
+    (src/gametrend/batch/mongo.py)
+  co robi: zapis godzinowych: replaceOne z upsertem, jedna transakcja na
+  godzinę;
+    przegląd retencji: delete_many per (platforma, godzina), tylko dla gier z
+    dokumentem godzinowym, bez transakcji
+  ────────────────────────────────────────
+  plik: loop.py (src/gametrend/batch/loop.py), __main__.py
+    (src/gametrend/batch/__main__.py)
+  co robi: pętla: sink jest izolowany od agregatów; agregaty i przegląd chodzą w
+
+    jednym kroku; ERROR z licznikiem serii w każdym nieudanym przebiegu; wyjście
+
+    z kodem 1 tylko przy martwej SparkSession
+  ────────────────────────────────────────
+  plik: config.py (src/gametrend/batch/config.py)
+  co robi: dochodzą MONGO_URI, BATCH_INTERVAL_S, BATCH_RECOMPUTE_HOURS i
+    BATCH_RETENTION_HOURS (minimum 25 sprawdzane już przy starcie)
+
+  Poza moim obszarem:
+  - docker-compose.yml: batch dostał restart: on-failure:5 oraz BATCH_INTERVAL_S
+    i BATCH_RETENTION_HOURS z .env. To obszar infra, więc potrzebne review
+    Jana.
+  - .env.example: dopisane te same dwie zmienne.
+
+  Rzeczy z kodu, o których warto wiedzieć:
+  - Gdzie wchodzi „now”: zakres przeliczanych godzin liczę od najnowszego ts ze
+    wszystkich platform razem. Steam opóźniony o kilkanaście minut nadgoni w
+    oknie K.
+  - Czasy w applyInPandas: przekazuję je jako epoch-mikrosekundy w obie strony.
+    Strefa czasowa sesji i kontenera nie ma wtedy znaczenia; sesja i tak ma
+    ustawione UTC.
+  - Liczby całkowite w applyInPandas: Spark podaje nullable bigint jako float64.
+    to_int zamienia z powrotem na int i rzuca ValueError, jeśli liczba jest
+    niecałkowita albo większa niż 2^53. Przy visits rzędu 10^10 nic nie tracimy.
+  - peak_players: liczę go po 5-minutowych bucketach, a nie po surowych
+    obserwacjach, zgodnie z „observations are taken per 5-minute bucket” z
+    Metric definitions.
+  - Godzina bez żadnych dokumentów: jej zapis jest pomijany. max(hour_ts) i tak
+    idzie dalej dzięki kolejnym godzinom z danymi.
+  - Wydajność last_hour(): sortuje po hour_ts bez pasującego indeksu, więc przy
+    ~250k dokumentów skanuje kolekcję. Przy przebiegu raz na godzinę to
+    akceptowalne. Indeksu nie dodawałem, bo to zmiana kontraktu Mongo.
+  - Przegląd retencji a 5-minutówki bez agregatu: ich ts zostaje najstarszym w
+    kolekcji, więc każdy przegląd zaczyna od tej godziny i przechodzi wszystkie
+    godziny do cutoffu (przy 14 dniach to setki małych zapytań). Raport to
+    zlicza i podaje najstarszą zachowaną godzinę.
+
+  Testy:
+  - Bez Sparka: test_hours, test_hourly (podwójny zestaw, ten sam klucz w 20
+    losowych kolejnościach, reset licznika, przerwa ponad 1 h, ramka z float/NaN
+    jak ze Sparka), test_retention, test_mongo (fake'i kolekcji, transakcja per
+    godzina, gra bez dokumentu godzinowego zostaje), test_loop (pierwszy
+    przebieg, okno K, błąd godziny bez zapisów i bez przeglądu, izolacja sinka,
+    licznik ERROR, martwy Spark), test_config.
+  - Spark: test_aggregate_spark (sink → master → dokumenty, replay z innymi
+    offsetami daje to samo, pusty master). test_sink_spark jest dostosowany do
+    nowej kolejności pól Settings.
+
+  uv run pytest tests/batch tests/common tests/speed -m "not spark"
+  docker compose run --rm --no-deps batch pytest -m spark tests/batch
+
+  Uruchomienie całości: docker compose --profile spark up -d batch, log: docker
+  compose logs -f batch. Na demo ustaw w .env BATCH_INTERVAL_S ≈ 3600 /
+  REPLAY_SPEED oraz BATCH_RETENTION_HOURS=48.
+
+  Puste src/gametrend/batch/.gitkeep i tests/batch/.gitkeep możesz usunąć.
+
+  Docs: zaktualizuję po Twoim potwierdzeniu, że działa:
+  - contracts/parquet-master.md
+  - batch/README.md
+  - common/README.md
+  - infra/README.md (review Jana)
+  - mockapi/README.md (Jan)
+  - RUNNING.md
+  - README.md (index)
+
+  Do listy z podsumowania dochodzą dwie rzeczy dla batch/README.md: wybór
+  peak_players po bucketach i znane ograniczenie przeglądu retencji z
+  5-minutówkami bez agregatu.
+
+> <ide_opened_file>The user opened the file priv\chat_exports\speed.txt in the IDE. This may
+  or may not be related to the current task.</ide_opened_file>
+
+> Nie przeszedł test sweeepów
+  collecting 16 items                                               collecting
+  67 items                                               collected 179 items /
+  6 deselected / 173 selected
+
+  tests\batch\test_archive.py .............                                [
+  7%]
+  tests\batch\test_config.py ............                                  [
+  14%]
+  tests\batch\test_hourly.py .................                             [
+  24%]
+  tests\batch\test_hours.py ............                                   [
+  31%]
+  tests\batch\test_loop.py ..........                                      [
+  36%]
+  tests\batch\test_mongo.py ...F.                                          [
+  39%]
+  tests\batch\test_retention.py ......                                     [
+  43%]
+  tests\common\test_kafka_contract.py .......                              [
+  47%]
+  tests\common\test_metrics.py ................................            [
+  65%]
+  tests\common\test_normalize.py ....                                      [
+  68%]
+  tests\common\test_retention.py ......                                    [
+  71%]
+  tests\speed\test_config_job.py ....                                      [
+  73%]
+  tests\speed\test_microbatch.py ....                                      [
+  76%]
+  tests\speed\test_parse.py .........                                      [
+  81%]
+  tests\speed\test_scoring.py ................                             [
+  90%]
+  tests\speed\test_windows.py ........                                     [
+  95%]
+  tests\speed\test_writes.py ........
+  [100%]
+
+  ================================== FAILURES
+  ===================================
+  ____________ test_sweep_deletes_only_games_with_an_hourly_document
+  ____________
+
+  def test_sweep_deletes_only_games_with_an_hourly_document():
+      metrics = [m(1, t(6, 10, 0)), m(1, t(6, 10, 5)), m(2, t(6, 10, 0)),   # 2
+  has no hourly doc for 10:00
+                 m(1, t(6, 11, 0)),                                         #
+  11:00 has hourly doc
+                 m(1, t(6, 13, 0)),                                         #
+  after the cutoff: untouched
+                 m(7, t(6, 10, 0), platform="steam")]
+      hourly = [h(1, t(6, 10)), h(1, t(6, 11)), h(2, t(6, 9)), h(7, t(6, 10),
+  platform="steam")]
+      s, db, _ = store(metrics, hourly)
+      report = s.sweep(t(6, 12))
+      left = {(d["platform"], int(d["id"]), d["ts"]) for d in
+  db[GAME_METRICS].docs}
+      assert left == {("roblox", 2, t(6, 10, 0)), ("roblox", 1, t(6, 13, 0))}
+      assert (report.deleted, report.kept_games, report.oldest_kept) == (4, 1,
+  t(6, 10))
+  >       assert report.hours == 3  # roblox 10:00, 11:00; steam 10:00
+          ^^^^^^^^^^^^^^^^^^^^^^^^
+  E       assert 4 == 3
+  E        +  where 4 = SweepReport(hours=4, deleted=4, kept_games=1,
+  oldest_kept=datetime.datetime(2026, 11, 6, 10, 0,
+  tzinfo=datetime.timezone.utc)).hours
+
+  tests\batch\test_mongo.py:130: AssertionError
+  =========================== short test summary info
+  ===========================
+  FAILED tests/batch/test_mongo.py::test_sweep_deletes_only_games_with_an_hourl
+  y_document - assert 4 == 3
+  ================= 1 failed, 172 passed, 6 deselected in 2.95s
+  =================
+  (gametrend) PS .>
+
+● Błąd jest w kodzie, nie w teście. report.hours liczył każdą przejrzaną godzinę
+  od najstarszej 5-minutówki do cutoffu, także pustą, czyli Steam 11:00. Test
+  zakłada „godziny, w których faktycznie były 5-minutówki”. To lepsza miara do
+  logu, bo inaczej swept_hours rośnie od pustych godzin. Poprawiam licznik.
+
+● Update(src\gametrend\batch\mongo.py)
+  ⎿  Added 2 lines
+      81          for platform in PLATFORMS:
+      82              for hour in hours_to_sweep(self.oldest_5min(platfor
+          m, cutoff), cutoff):
+      83                  deleted, kept = self.sweep_hour(platform, hour)
+      84 +                if not deleted and not kept:                   
+      85 +                    continue  # no 5-minute documents in this h
+         +our                                                            
+      86                  report.hours += 1
+      87                  report.deleted += deleted
+      88                  report.kept_games += kept
+
+● Update(src\gametrend\batch\mongo.py)
+  ⎿  Added 1 line, removed 1 line
+      33  
+      34  @dataclass
+      35  class SweepReport:
+      36 -    hours: int = 0                                             
+      36 +    hours: int = 0                   # (platform, hour) pairs t
+         +hat had 5-minute documents                                     
+      37      deleted: int = 0
+      38      kept_games: int = 0              # (game, hour) pairs kept 
+          because the hour has no hourly document
+      39      oldest_kept: datetime | None = None
+
+● Poprawiłem kod, test zostaje bez zmian. Pominięcie nie zgubi danych:
+  sweep_hour zwraca (0, 0) tylko wtedy, gdy w godzinie nie ma żadnej
+  5-minutówki, a wtedy nie ma czego kasować ani zostawiać.
+
+  Przyczyna: report.hours liczył każdą przejrzaną godzinę od najstarszej
+  5-minutówki do cutoffu, także puste. W teście Steam ma 5-minutówki tylko o
+  10:00, ale przegląd szedł do cutoffu 12:00, więc pusta godzina 11:00 też
+  wpadła do licznika. Wyszło 4 zamiast 3.
+
+  Poprawka w mongo.py (src/gametrend/batch/mongo.py): godzina bez 5-minutówek
+  nie jest liczona. W logu swept_hours znaczy teraz „pary (platforma, godzina),
+  w których były 5-minutówki”.
+
+  Komendy do ponownego sprawdzenia:
+
+  uv run pytest tests/batch -m "not spark"
+  docker compose run --rm --no-deps batch pytest -m spark tests/batch
+
+  Testy ze Sparkiem (test_sink_spark, test_aggregate_spark) w tym przebiegu się
+  nie odpaliły (6 deselected), więc druga komenda jest nadal do zrobienia.
+
+> Przyjrzałem sie kodowi, nie mam uwag. Zaktualizuj dokumentację
+
+● Aktualizuję docs. Najpierw czytam fragmenty, które jeszcze nie były otwarte:
+  infra, okolice otwartego pytania w mockapi i README speeda jako wzór
+  struktury.
+
+  Read 3 files (ctrl+o to expand)
+
+● Spark's timezone setting belongs in infra/spark/spark-defaults.conf, not in
+  the job code, so I'm removing the spark.sql.session.timeZone=UTC line I added
+  to the batch __main__, since the defaults file already sets UTC. · summary
+
+● Update(src\gametrend\batch\__main__.py)
+  ⎿  Added 1 line, removed 2 lines
+      30      settings = settings_from_env()
+      31      from pyspark.sql import SparkSession  # only in the Spark i
+          mage
+      32  
+      33 -    spark = (SparkSession.builder.appName("gametrend-batch")   
+      34 -             .config("spark.sql.session.timeZone", "UTC").getOr
+         -Create())                                                      
+      33 +    spark = SparkSession.builder.appName("gametrend-batch").get
+         +OrCreate()  # defaults: infra/spark/spark-defaults.conf        
+      34      client = MongoClient(settings.mongo_uri, tz_aware=True)
+      35      store = BatchStore(client, client[settings.database])
+      36      master = SparkMaster(spark, settings.master_dir)
+● Write(architecture\contracts\parquet-master.md)
+  ⎿  Added 23 lines, removed 7 lines
+       6  ## General
+       7  
+       8  - Location: `/data/master` (Docker volume, see [infra](../infra
+          /README.md)).
+       9 -- Format: Parquet, Snappy-compressed.                          
+       9 +- Format: Parquet, Snappy-compressed, written by the Spark file
+         + sink. Its `_spark_metadata` log lists the committed files: rea
+         +ders read the directory with Spark (`spark.read.parquet("/data/
+         +master")`), which follows that log, and never list the Parquet 
+         +files themselves.                                              
+      10  - Append-only; kept for the whole project. Never rewritten or d
+          eleted.
+      11 -- Content: every event from both [Kafka topics](kafka-topics.md
+         -), all kinds (`game`, `votes`, `sort`, `meta`, `players`), with
+         - the fields and meaning defined there. Metadata (`meta`) and th
+         -e update history (`updated` in `game`) are included, so `games`
+         - and `game_metrics_hourly` can be rebuilt from Parquet (see [ba
+         -tch recovery](../batch/README.md#recovery-and-authority)).     
+      11 +- Content: every event from both [Kafka topics](kafka-topics.md
+         +) that passes the contract check, all kinds (`game`, `votes`, `
+         +sort`, `meta`, `players`), with the fields and meaning defined 
+         +there. Records that fail the check are dropped and counted by t
+         +he sink, as by the other consumers; they are not part of the da
+         +taset. Metadata (`meta`) and the update history (`updated` in `
+         +game`) are included, so `games` and `game_metrics_hourly` can b
+         +e rebuilt from Parquet (see [batch recovery](../batch/README.md
+         +#recovery-and-authority)).                                     
+      12  
+      13 -## Open                                                        
+      13 +## Layout                                                      
+      14  
+      15 -The following are not decided yet; the `batch` owner defines th
+         -em here before the sink is implemented:                        
+      15 +One wide dataset for both topics, one row per event. Columns:  
+      16  
+      17 -- Column types (e.g. `ts` as Parquet timestamp vs string) and h
+         -ow kind-specific fields are laid out (one wide schema with null
+         -able columns vs one dataset per topic or kind).                
+      18 -- Partitioning (e.g. by `topic` / date).                       
+      19 -- Whether Kafka metadata (topic, partition, offset) is stored p
+         -er row.                                                        
+      17 +| column | type | meaning |                                    
+      18 +|---|---|---|                                                  
+      19 +| `platform` | string | `'roblox'` / `'steam'`, from the topic 
+         +|                                                              
+      20 +| every field of the [Kafka contract](kafka-topics.md) | see be
+         +low | same name as in Kafka (`playing`, `players`, `short_descr
+         +iption`, ...); null when the event has no such field |         
+      21 +| `kafka_partition`, `kafka_offset` | int64 | where the record 
+         +was read from; metadata, not part of the event |               
+      22 +| `date` | date | UTC date of `ts` (observation time, not write
+         + time) |                                                       
+      23 +                                                               
+      24 +Types of the Kafka fields: integers int64; ISO-8601 timestamps 
+         +(`ts`, `updated`, `created`) Parquet timestamp (UTC instant); `
+         +released` date; strings string; `genres` list of string.       
+      25 +                                                               
+      26 +A null is an absent field, never a substitute value ([conventio
+         +ns § Missing values](conventions.md#missing-values)).          
+      27 +                                                               
+      28 +Partitioning: `platform`, then `date` (`/data/master/platform=r
+         +oblox/date=2026-11-06/...`). Replayed events with an old `ts` l
+         +and in the partition of their observation date.                
+      29 +                                                               
+      30 +## Duplicates                                                  
+      31 +                                                               
+      32 +Re-runs, replays and producer restarts write the same event aga
+         +in (with another `kafka_offset`). The dataset keeps them; reade
+         +rs handle them:                                                
+      33 +                                                               
+      34 +- Exact copies, equal in every column except `kafka_partition`,
+         + `kafka_offset` (and `date`, which follows from `ts`), may be d
+         +ropped.                                                        
+      35 +- Rows with the same key (`platform`, `id`, `kind`, `ts`, and f
+         +or `sort` also `country` and `sort`) but different values are n
+         +ot copies: readers resolve them with the [metric definitions](m
+         +ongodb-collections.md#metric-definitions) (latest observation p
+         +er bucket, ties by the values), never by picking an arbitrary r
+         +ow.                                                            
+
+● Kontrakt parqueta jest gotowy. Teraz README batcha.
+
+● Write(architecture\batch\README.md)
+  ⎿  Added 69 lines, removed 19 lines
+      12  
+      13  | module | status | notes |
+      14  |---|---|---|
+      15 -| Kafka -> Parquet sink | planned | |                          
+      16 -| hourly aggregates | planned | |                              
+      17 -| retention transaction | planned | |                          
+      15 +| Kafka -> Parquet sink | in-progress | |                      
+      16 +| hourly aggregates | in-progress | |                          
+      17 +| retention sweep | in-progress | |                            
+      18 +| batch cycle (loop service) | in-progress | sink, aggregates, 
+         +retention; training not scheduled yet |                        
+      19  | tracked set rebuild (daily) | planned | |
+      19 -| job scheduling (hourly / daily sequence) | planned | |       
+      20 +| daily jobs (matching, saturation) | planned | |              
+      21  
+      22  ## Inputs
+      23  
+      24  - [`roblox.snapshots`, `steam.players`](../contracts/kafka-topi
+          cs.md) - archived by the sink.
+      25  - [Parquet master dataset](../contracts/parquet-master.md) - so
+          urce of hourly aggregates and of `sort` events for the tracked 
+          set.
+      26 +- [`game_metrics_hourly`](../contracts/mongodb-collections.md#g
+         +ame_metrics_hourly) - latest `hour_ts` (where to continue) and 
+         +the games with an hourly document (retention).                 
+      27  - [`bv_matches`](../contracts/mongodb-collections.md#bv_matches
+          ) - Roblox games kept in the tracked set.
+      28  - [`game_metrics`](../contracts/mongodb-collections.md#game_met
+          rics) - latest players for tracked-set ranking; documents to de
+          lete.
+      29  - Steam APIs (external): `GetMostPlayedGames` (top-100 chart), 
+          store search `popularnew`, `appdetails` (release date confirmat
+          ion).
+     ...
+      37  
+      38  ## Design / rules
+      39  
+      38 -### Hourly sequence                                            
+      40 +### Batch cycle                                                
+      41  
+      40 -Run in this order; a job never overlaps with itself:           
+      42 +One long-running process (`python -m gametrend.batch`, service 
+         +`batch`) with one SparkSession repeats:                        
+      43  
+      42 -1. **Kafka -> Parquet sink:** Structured Streaming with the `av
+         -ailableNow` trigger and a checkpoint on a volume, writing the [
+         -Parquet master dataset](../contracts/parquet-master.md).       
+      43 -2. **Hourly aggregates** into [`game_metrics_hourly`](../contra
+         -cts/mongodb-collections.md#game_metrics_hourly), computed from 
+         -Parquet with the shared functions from [common](../common/READM
+         -E.md#how-speed-and-batch-call-the-metric-functions), never from
+         - speed output. Only closed hours covered by the archive.       
+      44 -   - For hour H, read events with observation time in `[H - 1 h
+         -, H + 1 h)`. Hour H - 1 only supplies the predecessor for `new_
+         -visits` (`last_with_visits`); its own values are not written.  
+      45 -   - Per game, `applyInPandas` with nullable dtypes (`Int64` fo
+         -r `players` and `visits`, UTC timestamps), so a missing value n
+         -ever becomes a float. Rows go through `to_observation` before t
+         -he metric functions.                                           
+      46 -   - `new_visits` of the hour comes from `hourly_new_visits`, n
+         -ever from `F.sum`, so an hour without a valid delta stays absen
+         -t.                                                             
+      47 -3. **Retention:** in ONE multi-document transaction (`session.w
+         -ith_transaction`), upsert the hourly documents and delete 5-min
+         -ute documents older than the [retention cutoff](../common/READM
+         -E.md#design--rules). 5-minute documents whose hour has no hourl
+         -y aggregate are kept.                                          
+      48 -   - "Now" for the cutoff is the latest event `ts` in Parquet (
+         -[conventions § Time](../contracts/conventions.md#time)).       
+      49 -   - The retention can be set shorter by configuration (e.g. 48
+         - h for the demo, whose archive is shorter than 14 days); `reten
+         -tion_cutoff` refuses less than 25 h.                           
+      50 -4. **Training and evaluation** of both models ([ml](../ml/READM
+         -E.md)).                                                        
+      44 +1. **Sink** (Kafka -> Parquet).                                
+      45 +2. **Hourly aggregates**, then the **retention sweep**: one ste
+         +p; the sweep runs only after the aggregates succeeded.         
+      46 +3. A pause of `BATCH_INTERVAL_S` seconds of wall time (default 
+         +3600). This is scheduling, not processing logic (AGENTS.md rule
+         + 8): for an accelerated replay it is set by hand to about 3600 
+         +/ acceleration ([RUNNING.md](../RUNNING.md#running-each-area)).
+         + Running more often gains nothing: the aggregates only take clo
+         +sed hours and nobody reads Parquet live.                       
+      47  
+      48 +A step never overlaps with itself. Training and evaluation of t
+         +he models ([ml](../ml/README.md)) are to be added after the ret
+         +ention sweep.                                                  
+      49 +                                                               
+      50 +**Failure policy:**                                            
+      51 +                                                               
+      52 +- The sink is isolated from the aggregates: when the aggregates
+         + fail, the next cycle still archives. Kafka keeps events only 7
+         +2 h; aggregates can always be recomputed from Parquet.         
+      53 +- One failing hour fails the whole aggregates step and nothing 
+         +after it is written, so the latest `hour_ts` does not move past
+         + it and no hole is left behind the recompute window. Aggregates
+         + stand still and it shows in the log.                          
+      54 +- Every failing cycle logs an ERROR with the step, how many cyc
+         +les in a row it failed and since when; recovery is logged once.
+      55 +- After a step failure the process checks the SparkSession; whe
+         +n it is unusable the process exits non-zero and docker compose 
+         +restarts it ([infra](../infra/README.md#design--rules)). A rest
+         +art is safe: the sink resumes from its checkpoint, the aggregat
+         +es continue from MongoDB and are whole-document upserts.       
+      56 +                                                               
+      57 +### Kafka -> Parquet sink                                      
+      58 +                                                               
+      59 +- Structured Streaming with the `availableNow` trigger: each cy
+         +cle archives what is in Kafka at its start, then returns. Own c
+         +heckpoint `ARCHIVE_CHECKPOINT_DIR`, never shared with speed ([i
+         +nfra](../infra/README.md#volumes)); `startingOffsets=earliest`,
+         + `failOnDataLoss=false` (a gap longer than the Kafka retention 
+         +is skipped, see [Recovery](#recovery-and-authority)).          
+      60 +- Records are validated with the shared contract check ([common
+         +](../common/README.md)) inside `mapInPandas`: `json.loads`, che
+         +ck, conversion to a row of the [master layout](../contracts/par
+         +quet-master.md#layout). No second validation in Spark (`from_js
+         +on` + filters). Integer columns are nullable `Int64` in pandas,
+         + so a missing value never becomes 0 or NaN. Invalid records are
+         + dropped and counted (Spark accumulator).                      
+      61 +- The Parquet columns are derived from the contract check's sch
+         +ema (`field_types()`), not listed a second time.               
+      62 +- `maxOffsetsPerTrigger` (`BATCH_MAX_OFFSETS_PER_TRIGGER`, defa
+         +ult 500 000) cuts a large backlog (first run, up to 72 h of Kaf
+         +ka) into several micro-batches.                                
+      63 +- `coalesce(1)` before writing: each micro-batch writes one fil
+         +e per `(platform, date)` it touches, so with hourly cycles abou
+         +t 48 files per date. No compaction (the dataset is never rewrit
+         +ten).                                                          
+      64 +- One log line per cycle: micro-batches, records read, invalid,
+         + written.                                                      
+      65 +                                                               
+      66 +### Hourly aggregates                                          
+      67 +                                                               
+      68 +Computed from Parquet with the shared functions from [common](.
+         +./common/README.md#how-speed-and-batch-call-the-metric-function
+         +s), never from speed output.                                   
+      69 +                                                               
+      70 +- **"Now"** is the latest event `ts` in Parquet over both platf
+         +orms ([conventions § Time](../contracts/conventions.md#time)). 
+         +It is read per platform from the newest `date` partition (parti
+         +tion pruning, not a scan of the dataset); a date directory hold
+         +ing only uncommitted files gives nothing and the previous date 
+         +is tried.                                                      
+      71 +- **Range** of a cycle: closed hours (ending at or before the h
+         +our of "now") from `max(hour_ts) in game_metrics_hourly - BATCH
+         +_RECOMPUTE_HOURS` (default 2) on; when the collection is empty,
+         + from the hour of the earliest event in Parquet. The range come
+         +s from MongoDB itself, so no separate state file is needed and 
+         +a pause leaves no gap. Late events of the last K hours (Steam p
+         +olls every 15 min; restarts) are taken into account by the reco
+         +mpute; later ones are ignored (known limitation; a full recompu
+         +te is a drop of the collection).                               
+      72 +- Hours are computed in jobs of 24 consecutive hours (bounds wh
+         +at is collected on the driver on a first run). A job reads even
+         +ts with observation time in `[first hour - 1 h, last hour + 1 h
+         +)`; the extra hour only supplies the predecessor for `new_visit
+         +s` (`last_with_visits`); its own values are not written.       
+      73 +- Before grouping, exact copies are dropped (`dropDuplicates` o
+         +ver all event columns, Kafka metadata left out, see [Parquet du
+         +plicates](../contracts/parquet-master.md#duplicates)). `dropDup
+         +licates` on the key alone would keep an arbitrary row; the same
+         + key with different values is left to `latest_per_bucket`, whic
+         +h decides by the values.                                       
+      74 +- Per game, `applyInPandas`. Timestamps cross the pandas bounda
+         +ry as epoch microseconds (no session or local time zone involve
+         +d). Spark hands nullable `bigint` to pandas as `float64`; value
+         +s are converted back to `int` and a non-integral value or one a
+         +bove 2^53 raises instead of being written.                     
+      75 +- Per game and hour: observations (`game` -> `players` from `pl
+         +aying`, Steam `players`) go through `latest_per_bucket`; `playe
+         +rs` is the last bucket, `peak_players` the maximum over the buc
+         +kets of the hour (observations are taken per bucket, see [metri
+         +c definitions](../contracts/mongodb-collections.md#metric-defin
+         +itions)); `new_visits` comes from `visit_deltas` over the whole
+         + job window and `hourly_new_visits`, never from `F.sum`, so an 
+         +hour without a valid delta stays absent; `updated` from the lat
+         +est `game` event (equal `ts`: the later `updated`); `up`/`down`
+         + from the latest `votes` event (equal `ts`: higher `up`, then `
+         +down`). `sort` and `meta` are not read. A game with no metric f
+         +ield in an hour gets no document.                              
+      76 +- **Writes:** one multi-document transaction per hour (`session
+         +.with_transaction`, `bulk_write` in the session): readers never
+         + see an hour half recomputed. `replaceOne` with upsert, not `$s
+         +et`: batch owns the whole document, so a field that is absent a
+         +fter a recompute disappears. `id`, `up`, `down` as BSON `Long`.
+         + Hours are written in ascending order.                         
+      77 +                                                               
+      78 +### Retention sweep                                            
+      79 +                                                               
+      80 +- Cutoff: [`retention_cutoff`](../common/README.md#design--rule
+         +s) of "now" (the latest event `ts` in Parquet). The retention i
+         +s `BATCH_RETENTION_HOURS` (default 336 h = 14 days, e.g. 48 h f
+         +or the demo, whose archive is shorter); less than 25 h is refus
+         +ed at start.                                                   
+      81 +- Independent of the recompute range: every cycle sweeps every 
+         +hour older than the cutoff that still has 5-minute documents (f
+         +rom the oldest `ts` per platform, by the `{platform, ts}` index
+         +). Deleting only together with the recompute would miss hours t
+         +hat pass the cutoff long after they were computed.             
+      82 +- Per `(platform, hour)`: the 5-minute documents of a game are 
+         +deleted only when that game has a `game_metrics_hourly` documen
+         +t for that hour (`delete_many` with the games' ids). Games with
+         +out one keep their 5-minute documents; they are counted and the
+         + oldest such hour is logged. This matches the history read, whi
+         +ch chooses its source per game and hour.                       
+      83 +- No transaction: the hourly documents are committed before the
+         + sweep. For the moment between both, the 5-minute and the hourl
+         +y documents of an hour coexist; [`read_metrics`](../common/READ
+         +ME.md#design--rules) picks one source per game and hour, so the
+         +re is no gap and no double count.                              
+      84 +- Known limitation: kept 5-minute documents stay the oldest in 
+         +`game_metrics`, so each sweep walks every hour from them to the
+         + cutoff (a few hundred small queries at 14 days).              
+      85 +                                                               
+      86  ### Daily
+      87  
+      88  Tracked set rebuild, clone matching ([matching](../matching/REA
+          DME.md)), saturation.
+     ...
+       97  
+       98  ### Recovery and authority
+       99  
+       66 -- A sink outage shorter than the [Kafka retention](../contract
+          -s/kafka-topics.md#topic-settings) loses no data. Longer outage
+          -s lose the expired offsets: record the gap and mark history in
+          -complete.                                                     
+      100 +- A sink outage shorter than the [Kafka retention](../contract
+          +s/kafka-topics.md#topic-settings) loses no data. Longer outage
+          +s lose the expired offsets (`failOnDataLoss=false`: Spark logs
+          + it and continues); the gap is visible in `kafka_offset` of th
+          +e master dataset and history is incomplete there.             
+      101  - Hourly aggregates are authoritative and recomputed from Parq
+           uet. `games` and `game_metrics_hourly` can be rebuilt from Par
+           quet after the loss of the MongoDB volume.
+      102  
+      103  ## Code map
+      104  
+      105  | path | what it contains |
+      106  |---|---|
+       73 -| `src/gametrend/batch/` | not implemented yet |              
+      107 +| `src/gametrend/batch/__main__.py` | entry point, `python -m 
+          +gametrend.batch`: SparkSession, MongoDB client, the cycle fore
+          +ver; exit 1 on a dead SparkSession |                          
+      108 +| `src/gametrend/batch/config.py` | `Settings`, `settings_from
+          +_env` (`KAFKA_BOOTSTRAP`, `MONGO_URI`, `ARCHIVE_CHECKPOINT_DIR
+          +`, `MASTER_DIR`, `BATCH_MAX_OFFSETS_PER_TRIGGER`, `BATCH_INTER
+          +VAL_S`, `BATCH_RECOMPUTE_HOURS`, `BATCH_RETENTION_HOURS`) |   
+      109 +| `src/gametrend/batch/archive.py` | master layout from the co
+          +ntract (`COLUMNS`, `EVENT_COLUMNS`, `KAFKA_COLUMNS`, `PARTITIO
+          +N_COLUMNS`, `SPARK_SCHEMA`), `to_row`, `rows_frame`, `map_fram
+          +es` (the `mapInPandas` function) |                            
+      110 +| `src/gametrend/batch/sink.py` | Spark I/O of the sink: `read
+          +_kafka`, `to_master_rows`, `start_sink`, `run_sink` -> `SinkRe
+          +port` |                                                       
+      111 +| `src/gametrend/batch/hours.py` | `partition_dates`, `data_no
+          +w`, `hours_to_compute`, `chunks`, epoch-microsecond conversion
+          + |                                                            
+      112 +| `src/gametrend/batch/hourly.py` | `aggregate_game` (one game
+          +, its hours), `frame_events`, `aggregate_frame` (the `applyInP
+          +andas` function), `to_int`, `to_document`, `group_by_hour` |  
+      113 +| `src/gametrend/batch/aggregate.py` | Spark I/O of the aggreg
+          +ates: `SparkMaster` (`latest_ts`, `earliest_ts`, `compute`), `
+          +compute_hours` (window, `dropDuplicates`, `applyInPandas`) |  
+      114 +| `src/gametrend/batch/retention.py` | `hours_to_sweep`, `spli
+          +t_ids` |                                                      
+      115 +| `src/gametrend/batch/mongo.py` | `BatchStore` (`last_hour`, 
+          +`write_hour` in a transaction, `sweep`), `replace_ops`, `Sweep
+          +Report` |                                                     
+      116 +| `src/gametrend/batch/loop.py` | `hourly_step`, `run_cycle` (
+          +step isolation, `FailureStreak`), `run_forever`, `HourlyReport
+          +` |                                                           
+      117  
+      118  ## Tests
+      119  
+       77 -Commands: [RUNNING.md](../RUNNING.md#running-tests). Coverage:
+          - TBD.                                                         
+      120 +Commands: [RUNNING.md](../RUNNING.md#running-tests). `tests/ba
+          +tch/`, no network, no Docker; MongoDB is replaced by fakes.   
+      121  
+      122 +- archive: columns from the contract, Kafka metadata outside t
+          +he event columns, native Spark types, a row of every kind, abs
+          +ent fields absent, `date` at midnight, invalid records (unknow
+          +n topic, broken JSON, contract failure, a kind of the other pl
+          +atform, impossible dates), dtypes (`Int64`, UTC), a counter ab
+          +ove 2^53 exact, missing as null and a real 0 kept, the empty f
+          +rame, invalid records counted in `map_frames`;                
+      123 +- hours: "now" over platforms, the first range from the archiv
+          +e start, open hour excluded, recompute window, no gap after a 
+          +pause, chunks;                                                
+      124 +- hourly: a Roblox and a Steam hour, zero players kept, `new_v
+          +isits` absent without predecessor or after a reset, zero delta
+          +, the 1 h gap, several hours equal to one at a time, exact dup
+          +licates change nothing, the same key with different values in 
+          +20 orders gives one result, votes-only hour, no document witho
+          +ut metric fields, float/NaN input as Spark gives it, `to_int` 
+          +refusing inexact values;                                      
+      125 +- retention and MongoDB: hours up to the cutoff, the cutoff ho
+          +ur not swept, demo retention, games without an hourly document
+          + kept, one transaction per hour, empty hours skipped, `Int64` 
+          +and whole-document upserts;                                   
+      126 +- cycle: first run from the archive start with the cutoff from
+          + data "now", recompute after the latest aggregate, a failing h
+          +our writing nothing and skipping the sweep, no data, sink and 
+          +aggregates isolated, an ERROR with the streak on every failing
+          + cycle, a dead SparkSession ending the process;               
+      127 +- config: required variables, defaults, overrides, invalid val
+          +ues, the 25 h minimum;                                        
+      128 +- `spark` marker: the sink on a local stream (partitions, `_sp
+          +ark_metadata`, types, nulls, invalid count, checkpoint) and si
+          +nk -> master -> hourly documents ("now", earliest event, repla
+          +yed copies with other offsets, empty master).                 
+      129 +                                                              
+      130  ## Open questions
+      131  
+       81 -- Scheduler for the hourly and daily sequences (cron in a cont
+          -ainer, a loop service, ...). Owner C with A (infra).          
+      132  - Daily order of tracked set rebuild and clone matching (they 
+           depend on each other through `bv_matches` and `is_clone_candid
+           ate`). Owner C.
+      133  - What "saturation" as a daily job stores, if anything; the da
+           shboard can compute it from `bv_matches` + `game_metrics`. Own
+           er C with D.
+      134  - Who writes `games` when it is rebuilt from Parquet: the cont
+           ract lists only speed as its writer. Either batch becomes a wr
+           iter of [`games`](../contracts/mongodb-collections.md#games) o
+           r the rebuild goes through speed. Owner C with B.
+
+● Teraz common, infra, mockapi, RUNNING i index.
+
+● Update(architecture\common\README.md)
+  ⎿  Added 1 line, removed 1 line
+      15  | metric functions (bucket, growth, `new_visits`) | in-progress
+           | used by speed and batch |
+      16  | history read (`read_metrics`) | planned | used by dashboard (
+          and ml if needed) |
+      17  | retention cutoff | in-progress | used by batch retention and 
+          history read |
+      18 -| Kafka event contract check | in-progress | used by ingestion 
+         -(before sending) and speed (after reading) |                   
+      18 +| Kafka event contract check | in-progress | used by ingestion 
+         +(before sending), speed and the batch sink (after reading) |   
+      19  
+      20  ## Inputs
+      21  
+
+● Update(architecture\common\README.md)
+  ⎿  Added 1 line, removed 1 line
+      32  - Metric functions take plain Python values (`int | None`, time
+          zone-aware UTC `datetime`) and raise `ValueError` on NaN, `pd.N
+          A`, numpy scalars or naive datetimes. Callers reading pandas or
+           other loose sources convert explicitly with the normalisation 
+          helper first; a batch error must fail loudly, never write NaN.
+      33  - History reads go through one function, planned as `read_metri
+          cs(platform, id, from, to)`, choosing per UTC hour: the hour's 
+          5-minute documents from `game_metrics` if it has any, otherwise
+           its `game_metrics_hourly` document. This does not depend on th
+          e history read and the batch retention job computing the same c
+          utoff.
+      34  - Retention cutoff: start of the UTC hour of "now" minus the [`
+          game_metrics` retention](../contracts/mongodb-collections.md). 
+          "Now" is data time, passed in by the caller ([conventions § Tim
+          e](../contracts/conventions.md#time)). The retention can be ove
+          rridden (e.g. shorter for the demo) but never below 25 h, becau
+          se speed reads `game_metrics` back 24 h + 20 min for `growth_24
+          h`.
+      35 -- The Kafka contract check is the one implementation of the [ev
+         -ent format](../contracts/kafka-topics.md): the producers drop w
+         -hat fails it, speed counts and drops it. A contract change is m
+         -ade there once, with the contract file.                        
+      35 +- The Kafka contract check is the one implementation of the [ev
+         +ent format](../contracts/kafka-topics.md): the producers drop w
+         +hat fails it, speed and the batch sink count and drop it. It al
+         +so gives the consumers the contract's timestamp parsing (`parse
+         +_utc`, `parse_date`) and the type of every field (`field_types(
+         +)`, from which batch derives the Parquet layout). A contract ch
+         +ange is made there once, with the contract file.               
+      36  
+      37  ### How speed and batch call the metric functions
+      38  
+
+● Update(architecture\common\README.md)
+  ⎿  Added 1 line, removed 1 line
+      49  |---|---|
+      50  | `src/gametrend/common/metrics.py` | `Observation`; `bucket_st
+          art`, `hour_start`; `latest_per_bucket`, `last_with_visits`; `v
+          isit_delta`, `visit_deltas`, `hourly_new_visits`; `growth`, `fi
+          nd_reference`, `growths`; constants `BUCKET`, `MAX_VISIT_GAP`, 
+          `GROWTH_TOLERANCE`, `GROWTH_HORIZONS` |
+      51  | `src/gametrend/common/normalize.py` | `to_python` (NaN / NaT 
+          / `pd.NA` -> None, numpy scalars -> int / float, `pd.Timestamp`
+           -> UTC `datetime`), `to_observation`; recognises pandas and nu
+          mpy without importing them |
+      52 -| `src/gametrend/common/kafka_contract.py` | `is_valid(platform
+         -, event)` (exactly the contract's fields, required ones present
+         -, types), `SCHEMA`; `TOPIC` (platform -> topic) and `PLATFORM_O
+         -F_TOPIC` |                                                     
+      52 +| `src/gametrend/common/kafka_contract.py` | `is_valid(platform
+         +, event)` (exactly the contract's fields, required ones present
+         +, types), `SCHEMA`; `field_types()` (field -> `int`, `str`, `is
+         +o`, `date`, `str_list`); `parse_utc`, `parse_date` (contract st
+         +rings -> aware UTC `datetime`, `ValueError` on impossible dates
+         +); `TOPIC` (platform -> topic) and `PLATFORM_OF_TOPIC` |       
+      53  | `src/gametrend/common/retention.py` | `retention_cutoff(now, 
+          retention)`; constants `GAME_METRICS_RETENTION`, `MIN_RETENTION
+          ` |
+      54  
+      55  ## Tests
+
+● Update(architecture\common\README.md)
+  ⎿  Added 1 line, removed 1 line
+      62  - growth: zero and missing reference, current zero (-100), the 
+          15 min tolerance boundary, ties, references without players ski
+          pped, references from history, from the micro-batch and from bo
+          th merged;
+      63  - normalisation: pandas and numpy missing values and scalars, a
+           nullable `Int64` frame;
+      64  - retention cutoff: full hour, mid hour, other retention, naive
+           `now`, the 25 h minimum;
+      65 -- Kafka contract check: a valid event of every kind, missing, `
+         -null`, mistyped (including `bool` as integer) and extra fields,
+         - wrong timestamp formats, a kind of the other platform, non-obj
+         -ect events, the topic maps.                                    
+      65 +- Kafka contract check: a valid event of every kind, missing, `
+         +null`, mistyped (including `bool` as integer) and extra fields,
+         + wrong timestamp formats, a kind of the other platform, non-obj
+         +ect events, the topic maps; `field_types` covering every field 
+         +and refusing one name with two types; `parse_utc` / `parse_date
+         +` including impossible dates.                                  
+      66  
+      67  ## Open questions
+      68  
+
+● Update(architecture\infra\README.md)
+  ⎿  Added 1 line, removed 1 line
+      12  
+      13  | module | status | notes |
+      14  |---|---|---|
+      15 -| `docker-compose.yml` | in-progress | Kafka, MongoDB and the S
+         -park services; the speed and batch jobs themselves do not exist
+         - yet |                                                         
+      15 +| `docker-compose.yml` | in-progress | Kafka, MongoDB and the S
+         +park services `speed` and `batch` |                            
+      16  | Kafka (topics, retention) | in-progress | |
+      17  | MongoDB replica set + indexes | implemented | |
+      18  | Spark (shared image, local mode) | implemented | |
+
+● Update(architecture\infra\README.md)
+  ⎿  Added 2 lines, removed 1 line
+      38  - Kafka data lives in the named volume `gametrend_kafka-data`: 
+          it survives `restart`, `kill` and `down`, and only `down -v` de
+          letes it. `CLUSTER_ID` is stored there, so it must not change.
+      39  - `kafka-init` runs on every `up -d`, not on `restart`. It keep
+          s existing topics and their data, applies the contract's settin
+          gs to them, and fails if a topic has a different partition coun
+          t, which Kafka cannot lower.
+      40  - A service that needs the topics uses `depends_on` on `kafka-i
+          nit` with `service_completed_successfully`: Compose then starts
+           it after `kafka-init` and not at all if `kafka-init` fails. `s
+          ervice_healthy` on `kafka` is not enough.
+      41 -- Nothing restarts a stopped service: there is no restart polic
+         -y. One exception: `speed` has `restart: on-failure:5`. It fails
+         - fast on any MongoDB error and resumes from its checkpoint, so 
+         -a short MongoDB outage during a long run or the demo heals itse
+         -lf instead of leaving the dashboard stale. Each attempt waits f
+         -or pymongo's server selection timeout (30 s) plus the Spark sta
+         -rt, so 5 attempts cover a few minutes; 5 failures in a row poin
+         -t to a real bug and show as `exited` in `docker compose ps`.   
+      41 +- Nothing restarts a stopped service: there is no restart polic
+         +y. Exceptions: `speed` and `batch` have `restart: on-failure:5`
+         +. `speed` fails fast on any MongoDB error and resumes from its 
+         +checkpoint, so a short MongoDB outage during a long run or the 
+         +demo heals itself instead of leaving the dashboard stale. Each 
+         +attempt waits for pymongo's server selection timeout (30 s) plu
+         +s the Spark start, so 5 attempts cover a few minutes; 5 failure
+         +s in a row point to a real bug and show as `exited` in `docker 
+         +compose ps`. `batch` logs failing steps and keeps cycling; it e
+         +xits only when its SparkSession is unusable ([batch § Batch cyc
+         +le](../batch/README.md#batch-cycle)).                          
+      42 +- `batch` takes `BATCH_INTERVAL_S` and `BATCH_RETENTION_HOURS` 
+         +from `.env` (Compose variable substitution, defaults in `docker
+         +-compose.yml`), so the demo can shorten them without editing th
+         +e compose file.                                                
+      43  - Kafka and MongoDB listen on localhost only and have no authen
+          tication.
+      44  
+      45  ### MongoDB
+
+● Update(architecture\infra\README.md)
+  ⎿  Added 1 line, removed 1 line
+      44  
+      45  ### MongoDB
+      46  
+      47 -- MongoDB 7 runs as a single-node replica set `rs0` (required f
+         -or the multi-document retention transaction). The member is nam
+         -ed `mongodb:27017`: containers connect with `replicaSet=rs0`, p
+         -rocesses on this computer with `directConnection=true`, because
+         - that name does not resolve there. The addresses are in `docker
+         --compose.yml` (containers) and `.env.example` (`MONGO_URI`, thi
+         -s computer).                                                   
+      47 +- MongoDB 7 runs as a single-node replica set `rs0` (required f
+         +or multi-document transactions: batch writes each hour of `game
+         +_metrics_hourly` in one transaction, see [batch](../batch/READM
+         +E.md#hourly-aggregates)). The member is named `mongodb:27017`: 
+         +containers connect with `replicaSet=rs0`, processes on this com
+         +puter with `directConnection=true`, because that name does not 
+         +resolve there. The addresses are in `docker-compose.yml` (conta
+         +iners) and `.env.example` (`MONGO_URI`, this computer).        
+      48  - Data and the replica set configuration live in the named volu
+          me `gametrend_mongo-data`.
+      49  - The `mongodb` healthcheck only checks that `mongod` answers. 
+          `mongo-init` waits for it, initiates `rs0` if it is not initiat
+          ed yet, waits for PRIMARY (max 60 s), creates every index exact
+          ly as listed in the [MongoDB contract](../contracts/mongodb-col
+          lections.md), then exits. Applications create no indexes.
+      50  - `mongo-init` runs on every `up -d`, like `kafka-init`. It kee
+          ps the data and identical indexes, and fails if an index exists
+           with other options than in the contract (`IndexOptionsConflict
+          `).
+
+● Update(architecture\infra\README.md)
+  ⎿  Added 1 line, removed 1 line
+      60  - Spark defaults (UTC session time zone, shuffle partitions) ar
+          e in `infra/spark/spark-defaults.conf`, not in job code.
+      61  - `speed` and `batch` are in the compose profile `spark`: a pla
+          in `up -d` starts only Kafka and MongoDB.
+      62  - Tests marked `spark` run in this image, not on the host (no J
+          ava needed on the host).
+      63 -- Containers do not load `.env`; their addresses and paths are 
+         -set in `docker-compose.yml`.                                   
+      63 +- Containers do not load `.env`; their addresses and paths are 
+         +set in `docker-compose.yml`. Only the `batch` variables named a
+         +bove are substituted from `.env` by Compose.                   
+      64  
+      65  ### Volumes
+      66  
+
+● Update(architecture\infra\README.md)
+  ⎿  Added 1 line, removed 1 line
+      95  
+      96  ## Open questions
+      97  
+      98 -- Restart policy for long runs for the other services (`kafka` 
+         -stays down after a crash or a Docker restart); `speed` has one 
+         -already. Owner A.                                              
+      98 +- Restart policy for long runs for the other services (`kafka` 
+         +stays down after a crash or a Docker restart); `speed` and `bat
+         +ch` have one already. Owner A.                                 
+
+● Update(architecture\mockapi\README.md)
+  ⎿  Added 1 line, removed 1 line
+      209  ## Open questions
+      210  
+      211  - Resolved: "now" for every service (retention cutoff, ML eval
+           uation, health page, daily jobs) is data time, not the replay 
+           clock or the wall clock; see [conventions § Time](../contracts
+           /conventions.md#time).
+      212 -- Re-runs and producer restarts send exact duplicate events; t
+          -he append-only Parquet dataset needs deduplication by `(platfo
+          -rm, id, kind, ts)`, and for `sort` events also `country` and `
+          -sort` ([kafka-topics](../contracts/kafka-topics.md#robloxsnaps
+          -hots)). Owner C ([batch](../batch/README.md)).                
+      212 +- Resolved: re-runs and producer restarts send exact duplicate
+          + events; the Parquet master dataset keeps them and its readers
+          + handle them, see [parquet-master § Duplicates](../contracts/p
+          +arquet-master.md#duplicates).                                 
+      213  - Producers take IDs from `/_mock/ids` now and from [`tracked_
+           games`](../contracts/mongodb-collections.md#tracked_games) onc
+           e batch builds it. Owner A with C.
+      214  - Move the raw record format to `contracts/raw-archive.md` (th
+           e mock is its first reader). Owner E.
+      215  - Where the mock and the pipeline run and how the archive gets
+            there from the collecting computer (proposed: copy closed `.g
+           z` hours, e.g. `rsync` every hour). Owner E.
+
+● Update(architecture\RUNNING.md)
+  ⎿  Added 2 lines, removed 1 line
+       8  |---|---|---|
+       9  | API investigation | yes | `python api_test/api_test.py` (stan
+          dard library only, calls the real APIs, writes `api_test/respon
+          ses/`) |
+      10  | Kafka, MongoDB | yes | see [Infrastructure](#infrastructure) 
+          |
+      11 -| Spark image (`speed`, `batch` services) | image and `spark` t
+         -ests yes; speed job yes, batch job not yet | see [Spark](#spark
+         -) |                                                            
+      11 +| Spark image (`speed`, `batch` services) | image, `spark` test
+         +s, speed and batch jobs yes | see [Spark](#spark) |            
+      12  | speed | yes (in Docker, profile `spark`) | see [Running each 
+          area](#running-each-area) |
+      13 +| batch (sink, hourly aggregates, retention) | yes (in Docker, 
+         +profile `spark`); tracked set not yet | see [Running each area]
+         +(#running-each-area) |                                         
+      14  | mock API | yes | see [Running each area](#running-each-area) 
+          (no Docker image yet) |
+      15  | other areas | not yet | see the [index](README.md) |
+      16  
+
+● Update(architecture\RUNNING.md)
+  ⎿  Added 1 line, removed 1 line
+      85  ```
+      86  docker compose --profile spark build      # build gametrend-spa
+          rk:dev; again after a change of uv.lock or infra/spark/
+      87  docker compose --profile spark up -d speed   # start the speed 
+          job only
+      88 -docker compose --profile spark up -d      # start speed and bat
+         -ch (batch fails until its job exists)                          
+      88 +docker compose --profile spark up -d      # start speed and bat
+         +ch                                                             
+      89  docker stats --no-stream                  # memory per service,
+           against the limits in docker-compose.yml
+      90  ```
+      91  
+
+● Update(architecture\RUNNING.md)
+  ⎿  Added 1 line, removed 1 line
+      109  |---|---|---|
+      110  | ingestion | TBD | Kafka, MongoDB (`tracked_games`) |
+      111  | speed | `docker compose --profile spark up -d speed`, log: `
+           docker compose logs -f speed` | Kafka, MongoDB, Spark image; e
+           vents in Kafka (ingestion) |
+      112 -| batch | TBD | Kafka, MongoDB, Spark, `/data/master` volume |
+      112 +| batch | `docker compose --profile spark up -d batch`, log: `
+          +docker compose logs -f batch` | Kafka, MongoDB, Spark image, `
+          +/data/master` volume; events in Kafka (ingestion) |           
+      113  | matching | TBD | MongoDB, network (Roblox search API) |
+      114  | ml | TBD | MongoDB, Spark |
+      115  | dashboard | TBD | MongoDB |
+
+● Update(architecture\RUNNING.md)
+  ⎿  Added 7 lines
+      119  
+      120  speed: one log line per micro-batch ([speed § Micro-batch log]
+           (speed/README.md#micro-batch-log)). Optional variable `SPEED_M
+           AX_OFFSETS_PER_TRIGGER` (set under `speed` in `docker-compose.
+           yml`; default in [speed](speed/README.md#reading-kafka)). To p
+           rocess Kafka again from the start, remove the speed container 
+           and its checkpoint: `docker compose --profile spark rm -sf spe
+           ed`, then `docker volume rm gametrend_speed-checkpoint` (a sto
+           pped container still holds the volume); the guarded upserts ke
+           ep the existing MongoDB data correct.
+      121  
+      122 +batch: one cycle every `BATCH_INTERVAL_S` seconds (sink, then 
+          +hourly aggregates and the retention sweep), two log lines per 
+          +cycle (`sink: ...`, `hourly: ...`); a failing step logs an ERR
+          +OR in every cycle with how long it has been failing ([batch § 
+          +Batch cycle](batch/README.md#batch-cycle)). Set in `.env` (Com
+          +pose reads it for this service; restart with `docker compose -
+          +-profile spark up -d batch` after a change):                  
+      123 +                                                              
+      124 +- `BATCH_INTERVAL_S` (default 3600): for an accelerated replay
+          + about 3600 / `REPLAY_SPEED`, e.g. 60 at speed 60;            
+      125 +- `BATCH_RETENTION_HOURS` (default 336 = 14 days): e.g. 48 for
+          + the demo; below 25 the service refuses to start.             
+      126 +                                                              
+      127 +`BATCH_MAX_OFFSETS_PER_TRIGGER` and `BATCH_RECOMPUTE_HOURS` ke
+          +ep their defaults ([batch](batch/README.md)); to change them, 
+          +add them under `batch` in `docker-compose.yml`. To recompute e
+          +very hourly aggregate from Parquet: `docker compose exec mongo
+          +db mongosh gametrend --quiet --eval "db.game_metrics_hourly.de
+          +leteMany({})"`; the next cycle starts again from the earliest 
+          +event. To archive Kafka again from the start, remove the batch
+          + container and its checkpoint: `docker compose --profile spark
+          + rm -sf batch`, then `docker volume rm gametrend_archive-check
+          +point`; the master dataset then holds copies, which readers dr
+          +op ([parquet-master § Duplicates](contracts/parquet-master.md#
+          +duplicates)).                                                 
+      128 +                                                              
+      129  `serve` options (each also an environment variable, see `.env.
+           example`): `--port` (8080), `--a0` (replay start, default the 
+           archive start), `--start` (wall-clock instant of `--a0`, defau
+           lt now; pass the same pair to continue after a restart), `--sp
+           eed` (1), `--errors replay|off`, `--inject <p>`. `check` witho
+           ut `--data-dir` only measures gaps and leads; with it, it also
+            compares every answer with the archive. Behaviour: [mockapi](
+           mockapi/README.md#using-the-mock-from-a-producer).
+      130  
+      131  ## Running tests
+
+● Update(architecture\RUNNING.md)
+  ⎿  Added 2 lines
+      144  docker compose run --rm --no-deps speed pytest -m spark
+      145  ```
+      146  
+      147 +The `batch` service has the same image and mounts, so `docker 
+          +compose run --rm --no-deps batch pytest -m spark tests/batch` 
+          +runs only the batch tests.                                    
+      148  
+      149 +                                                              
+      150  ## Troubleshooting
+      151  
+      152  | what you see | cause | what to do |
+
+● Update(architecture\RUNNING.md)
+  ⎿  Added 3 lines
+      157  | `kafka-init` exits with 1: `exists with a partition count ot
+           her than` | a topic was created by hand or the contract change
+           d; Kafka cannot lower the partition count | `docker compose do
+           wn`, then `docker volume rm gametrend_kafka-data` deletes all 
+           Kafka data; the next start recreates the topics |
+      158  | `kafka` exits with 1: `Invalid cluster.id` | `CLUSTER_ID` di
+           ffers from the one stored in the volume | restore the old valu
+           e, or delete `gametrend_kafka-data` as above |
+      159  | `speed` is `exited` in `docker compose ps` | it failed 5 tim
+           es in a row (restart policy `on-failure:5`), e.g. MongoDB or K
+           afka down for minutes, or a bug | read `docker compose logs sp
+           eed`, fix the cause, `docker compose --profile spark up -d spe
+           ed`; it resumes from its checkpoint |
+      160 +| `batch` is `exited` in `docker compose ps` | its SparkSessio
+          +n died 5 times in a row (step failures alone do not stop it) |
+          + read `docker compose logs batch`, fix the cause, `docker comp
+          +ose --profile spark up -d batch`; it resumes from its checkpoi
+          +nt and MongoDB |                                              
+      161 +| `ERROR ... hourly aggregates failed N cycle(s) in a row` in 
+          +the batch log | one hour cannot be computed (e.g. a value the 
+          +metric functions reject); aggregates stand still at that hour,
+          + the sink keeps archiving | read the traceback of the first fa
+          +iling cycle, fix the cause; the next cycle continues from the 
+          +last written hour |                                           
+      162 +| `kept_without_hourly=...` in the batch log | 5-minute docume
+          +nts older than the cutoff whose game has no hourly document fo
+          +r that hour (e.g. events lost in Kafka before the sink read th
+          +em); they are kept on purpose | nothing; see [batch § Retentio
+          +n sweep](batch/README.md#retention-sweep) |                   
+      163  | many `rejected (older or already written)` in the speed log 
+           after a restart | the repeated micro-batch meets documents spe
+           ed already wrote | nothing, this is normal ([speed § Recovery]
+           (speed/README.md#recovery)) |
+      164  | `mongo-init` exits with 1: `IndexOptionsConflict` or `IndexK
+           eySpecsConflict` | an index was created by hand or the contrac
+           t changed | drop that index with `mongosh`, or `docker compose
+            down`, then `docker volume rm gametrend_mongo-data` |
+      165  | a client on this computer: `ServerSelectionTimeoutError` men
+           tioning `mongodb:27017` | it connected with `replicaSet=rs0` a
+           nd was sent the member name, which resolves only inside Docker
+            | use `MONGO_URI` from `.env.example` (`directConnection=true
+           `) |
+
+● Update(architecture\README.md)
+  ⎿  Added 1 line, removed 1 line
+      51  | **Contracts** | | |
+      52  | [contracts/conventions.md](contracts/conventions.md) | types,
+           timestamps, IDs, missing values, keys | agreed |
+      53  | [contracts/kafka-topics.md](contracts/kafka-topics.md) | Kafk
+          a topics and their settings (partitions, retention), event payl
+          oads, producers and consumers | agreed |
+      54 -| [contracts/parquet-master.md](contracts/parquet-master.md) | 
+         -Parquet master dataset (location, format, content, retention), 
+         -its producers and consumers | agreed (partly open) |           
+      54 +| [contracts/parquet-master.md](contracts/parquet-master.md) | 
+         +Parquet master dataset (location, format, content, layout, part
+         +itioning, duplicates, retention), its producers and consumers |
+         + agreed |                                                      
+      55  | [contracts/mongodb-collections.md](contracts/mongodb-collecti
+          ons.md) | MongoDB collections, keys, field semantics, metric de
+          finitions, writers, readers, retention | agreed |
+      56  | **Areas** (each also owns its per-module status, design rules
+          , code map and test coverage) | | |
+      57  | [ingestion/README.md](ingestion/README.md) | Roblox and Steam
+           producers | planned |
+● Update(architecture\README.md)
+  ⎿  Added 1 line, removed 1 line
+      56  | **Areas** (each also owns its per-module status, design rules
+          , code map and test coverage) | | |
+      57  | [ingestion/README.md](ingestion/README.md) | Roblox and Steam
+           producers | planned |
+      58  | [speed/README.md](speed/README.md) | streaming metrics into M
+          ongoDB | in-progress |
+      59 -| [batch/README.md](batch/README.md) | Parquet sink, hourly agg
+         -regates, retention, tracked set | planned |                    
+      59 +| [batch/README.md](batch/README.md) | Parquet sink, hourly agg
+         +regates, retention, tracked set | in-progress |                
+      60  | [matching/README.md](matching/README.md) | daily Steam -> Rob
+          lox clone matching | planned |
+      61  | [ml/README.md](ml/README.md) | expected-players and +3 h proj
+          ection models | planned |
+      62  | [dashboard/README.md](dashboard/README.md) | Streamlit dashbo
+          ard | planned |
+
+● Sprawdzam, czy gdzieś w architecture/ zostały stare sformułowania.
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+● Dokumentacja jest zaktualizowana. Status batcha to in-progress, a nie
+  implemented: według AGENTS.md ten status zmieniasz Ty, albo prosisz mnie o to.
+  W tej sesji nie widziałem jeszcze wyniku testów sparkowych (docker compose
+  run --rm --no-deps batch pytest -m spark tests/batch), więc warto je odpalić
+  przed zmianą statusu.
+
+  Przy okazji poprawiłem jedną rozbieżność w kodzie. Według infra/README.md
+  (architecture/infra/README.md) domyślne ustawienia Sparka mają być w
+  infra/spark/spark-defaults.conf, a w __main__ batcha ustawiałem strefę UTC w
+  kodzie. Usunąłem to z __main__.py (src/gametrend/batch/__main__.py).
+  Zachowanie się nie zmienia, bo plik defaults już ustawia UTC, a agregaty
+  przekazują czasy jako epoch-mikrosekundy.
+
+  Zmienione pliki:
+  - contracts/parquet-master.md (architecture/contracts/parquet-master.md):
+    zamiast sekcji „Open” są teraz:
+    - Layout: jeden szeroki dataset, nazwy pól jak w Kafce, natywne typy,
+      partycje platform/date, offsety Kafki jako metadane;
+    - Duplicates: dokładne kopie (bez metadanych Kafki) wolno wyrzucić, a ten
+      sam klucz z różnymi wartościami rozstrzyga reguła z Metric definitions;
+    - zapis, że niepoprawne eventy nie trafiają do mastera, a czytelnicy czytają
+      przez _spark_metadata.
+  - batch/README.md (architecture/batch/README.md):
+    - opis pętli i polityki błędów, sinka i agregatów (w tym „now”, okno K,
+      transakcja per godzina, replaceOne, peak_players po bucketach);
+    - przegląd retencji z uzasadnieniem, dlaczego bez transakcji, oraz ze znanym
+      ograniczeniem;
+    - code map i testy;
+    - pytanie o scheduler zamknięte.
+  - common/README.md (architecture/common/README.md): parse_utc, parse_date,
+    field_types() i batch sink jako użytkownik sprawdzania kontraktu Kafki.
+  - infra/README.md (architecture/infra/README.md): restart policy batcha,
+    zmienne batcha z .env oraz nowe uzasadnienie replica setu (transakcja per
+    godzina).
+  - mockapi/README.md (architecture/mockapi/README.md): pytanie o deduplikację
+    oznaczone jako rozwiązane, z linkiem do kontraktu.
+  - RUNNING.md (architecture/RUNNING.md):
+    - uruchomienie batcha i opis logu;
+    - BATCH_INTERVAL_S ≈ 3600 / REPLAY_SPEED;
+    - pełne przeliczenie agregatów i reset checkpointu sinka;
+    - testy w kontenerze batch;
+    - trzy nowe wiersze w troubleshootingu.
+  - README.md (architecture/README.md) (index): kontrakt parqueta z „agreed
+    (partly open)” na „agreed”, batch na in-progress.
+
+  Review w PR:
+  - Jan (pakiet A, E): docker-compose.yml, .env.example, infra/README.md,
+    mockapi/README.md.
+  - Właściciel speed i common (pakiet B, w tabeli właścicieli wciąż TODO):
+    zmiany w common/kafka_contract.py i speed/parse.py. Jeśli to Twój pakiet,
+    wystarczy wpisać go do tabeli.
+
+  Puste src/gametrend/batch/.gitkeep i tests/batch/.gitkeep nadal są do
+  usunięcia.
+
+> jedna rzecz teraz zauwazylem do poprawy: peak_players liczysz z kubelkow po
+  latest_per_bucket, czyli tylko z ostatniej obserwacji kazdego kubelka.
+  kontrakt mowi max ze wszystkich obserwacji godziny. roblox ma ok 5 obserwacji
+  na kubelek wiec szczyty ci gina. peak licz ze wszystkich eventow
+  game/players w godzinie (po wywaleniu dokladnych kopii), players dalej z
+  ostatniego kubelka. test: szczyt w srodku kubelka
+
+● Masz rację. Poprawiam peak_players, test i opis w docs batcha.
+
+● Update(src\gametrend\batch\hourly.py)
+  ⎿  Added 8 lines, removed 2 lines
+      76      least one metric field: {"hour_ts", and the present fields 
+          of METRIC_FIELDS}.
+      77      """
+      78      wanted = set(hours)
+      79 -    buckets = latest_per_bucket(o for o in map(_observation, ev
+         -ents) if o is not None)                                        
+      79 +    observations = [o for o in map(_observation, events) if o i
+         +s not None]                                                    
+      80 +    buckets = latest_per_bucket(observations)                  
+      81      deltas = visit_deltas(buckets)  # one chain over the whole 
+          window equals per-hour chaining
+      82  
+      82 -    per_hour: dict[datetime, dict] = {h: {"buckets": [], "delta
+         -s": [], "game": [], "votes": []} for h in wanted}              
+      83 +    per_hour: dict[datetime, dict] = {h: {"buckets": [], "delta
+         +s": [], "peak": None, "game": [], "votes": []}                 
+      84 +                                      for h in wanted}         
+      85 +    for obs in observations:  # every observation of the hour, 
+         +not only the last one of each bucket                           
+      86 +        slot = per_hour.get(hour_start(obs.observed_at))       
+      87 +        if slot is not None and obs.players is not None:       
+      88 +            slot["peak"] = obs.players if slot["peak"] is None 
+         +else max(slot["peak"], obs.players)                            
+      89      for obs, delta in zip(buckets, deltas):
+      90          slot = per_hour.get(hour_start(obs.observed_at))
+      91          if slot is not None:
+
+● Update(src\gametrend\batch\hourly.py)
+  ⎿  Added 2 lines, removed 1 line
+      103          with_players = [o for o in slot["buckets"] if o.player
+           s is not None]
+      104          if with_players:
+      105              values["players"] = with_players[-1].players  # bu
+           ckets are in time order
+      106 -            values["peak_players"] = max(o.players for o in wi
+          -th_players)                                                   
+      106 +        if slot["peak"] is not None:                          
+      107 +            values["peak_players"] = slot["peak"]             
+      108          new_visits = hourly_new_visits(slot["deltas"])
+      109          if new_visits is not None:
+      110              values["new_visits"] = new_visits
+
+● Update(tests\batch\test_hourly.py)
+  ⎿  Added 1 line, removed 1 line
+      49  
+      50  def test_roblox_hour():
+      51      assert aggregate_game(ROBLOX, [H]) == [{
+      52 -        "hour_ts": H, "players": 15, "peak_players": 20, "new_v
+         -isits": 100,                                                   
+      52 +        "hour_ts": H, "players": 15, "peak_players": 30, "new_v
+         +isits": 100,  # 30 at 13:06, replaced in its bucket            
+      53          "updated": datetime(2026, 11, 6, 13, 30, tzinfo=timezon
+          e.utc), "up": 60, "down": 6,
+      54      }]
+      55  
+
+● Update(tests\batch\test_hourly.py)
+  ⎿  Added 13 lines
+      58      assert [d["hour_ts"] for d in aggregate_game(ROBLOX, [H])] 
+          == [H]
+      59  
+      60  
+      61 +def test_peak_in_the_middle_of_a_bucket_counts():              
+      62 +    events = [game(t(13, 0), 10, 1000), game(t(13, 1), 80, 1001
+         +), game(t(13, 2), 12, 1002),                                   
+      63 +              game(t(13, 3), 11, 1003), game(t(13, 4), 10, 1004
+         +)]  # one bucket, peak not its last observation                
+      64 +    doc = aggregate_game(events, [H])[0]                       
+      65 +    assert doc["peak_players"] == 80                           
+      66 +    assert doc["players"] == 10  # last bucket's (last) observa
+         +tion                                                           
+      67 +                                                               
+      68 +                                                               
+      69 +def test_peak_ignores_the_predecessor_hour():                  
+      70 +    doc = aggregate_game([game(t(12, 58), 500, 1000), game(t(13
+         +, 1), 10, 1010)], [H])[0]                                      
+      71 +    assert doc["peak_players"] == 10                           
+      72 +                                                               
+      73 +                                                               
+      74  def test_steam_hour_has_players_only():
+      75      assert aggregate_game([steam(t(13, 0), 7), steam(t(13, 15),
+           0), steam(t(13, 30), 3)], [H]) == [
+      76          {"hour_ts": H, "players": 3, "peak_players": 7}]
+
+● Update(architecture\batch\README.md)
+  ⎿  Added 1 line, removed 1 line
+      72  - Hours are computed in jobs of 24 consecutive hours (bounds wh
+          at is collected on the driver on a first run). A job reads even
+          ts with observation time in `[first hour - 1 h, last hour + 1 h
+          )`; the extra hour only supplies the predecessor for `new_visit
+          s` (`last_with_visits`); its own values are not written.
+      73  - Before grouping, exact copies are dropped (`dropDuplicates` o
+          ver all event columns, Kafka metadata left out, see [Parquet du
+          plicates](../contracts/parquet-master.md#duplicates)). `dropDup
+          licates` on the key alone would keep an arbitrary row; the same
+           key with different values is left to `latest_per_bucket`, whic
+          h decides by the values.
+      74  - Per game, `applyInPandas`. Timestamps cross the pandas bounda
+          ry as epoch microseconds (no session or local time zone involve
+          d). Spark hands nullable `bigint` to pandas as `float64`; value
+          s are converted back to `int` and a non-integral value or one a
+          bove 2^53 raises instead of being written.
+      75 -- Per game and hour: observations (`game` -> `players` from `pl
+         -aying`, Steam `players`) go through `latest_per_bucket`; `playe
+         -rs` is the last bucket, `peak_players` the maximum over the buc
+         -kets of the hour (observations are taken per bucket, see [metri
+         -c definitions](../contracts/mongodb-collections.md#metric-defin
+         -itions)); `new_visits` comes from `visit_deltas` over the whole
+         - job window and `hourly_new_visits`, never from `F.sum`, so an 
+         -hour without a valid delta stays absent; `updated` from the lat
+         -est `game` event (equal `ts`: the later `updated`); `up`/`down`
+         - from the latest `votes` event (equal `ts`: higher `up`, then `
+         -down`). `sort` and `meta` are not read. A game with no metric f
+         -ield in an hour gets no document.                              
+      75 +- Per game and hour: observations (`game` -> `players` from `pl
+         +aying`, Steam `players`) go through `latest_per_bucket`; `playe
+         +rs` is the last bucket; `peak_players` is the maximum over ever
+         +y player observation of the hour, not only the last one of each
+         + bucket (Roblox has about 5 observations per bucket, a peak ins
+         +ide a bucket counts); `new_visits` comes from `visit_deltas` ov
+         +er the whole job window and `hourly_new_visits`, never from `F.
+         +sum`, so an hour without a valid delta stays absent; `updated` 
+         +from the latest `game` event (equal `ts`: the later `updated`);
+         + `up`/`down` from the latest `votes` event (equal `ts`: higher 
+         +`up`, then `down`). `sort` and `meta` are not read. A game with
+         + no metric field in an hour gets no document.                  
+      76  - **Writes:** one multi-document transaction per hour (`session
+          .with_transaction`, `bulk_write` in the session): readers never
+           see an hour half recomputed. `replaceOne` with upsert, not `$s
+          et`: batch owns the whole document, so a field that is absent a
+          fter a recompute disappears. `id`, `up`, `down` as BSON `Long`.
+           Hours are written in ascending order.
+      77  
+      78  ### Retention sweep
+
+● Update(architecture\batch\README.md)
+  ⎿  Added 1 line, removed 1 line
+      121  
+      122  - archive: columns from the contract, Kafka metadata outside t
+           he event columns, native Spark types, a row of every kind, abs
+           ent fields absent, `date` at midnight, invalid records (unknow
+           n topic, broken JSON, contract failure, a kind of the other pl
+           atform, impossible dates), dtypes (`Int64`, UTC), a counter ab
+           ove 2^53 exact, missing as null and a real 0 kept, the empty f
+           rame, invalid records counted in `map_frames`;
+      123  - hours: "now" over platforms, the first range from the archiv
+           e start, open hour excluded, recompute window, no gap after a 
+           pause, chunks;
+      124 -- hourly: a Roblox and a Steam hour, zero players kept, `new_v
+          -isits` absent without predecessor or after a reset, zero delta
+          -, the 1 h gap, several hours equal to one at a time, exact dup
+          -licates change nothing, the same key with different values in 
+          -20 orders gives one result, votes-only hour, no document witho
+          -ut metric fields, float/NaN input as Spark gives it, `to_int` 
+          -refusing inexact values;                                      
+      124 +- hourly: a Roblox and a Steam hour, a peak in the middle of a
+          + bucket, the predecessor hour not in the peak, zero players ke
+          +pt, `new_visits` absent without predecessor or after a reset, 
+          +zero delta, the 1 h gap, several hours equal to one at a time,
+          + exact duplicates change nothing, the same key with different 
+          +values in 20 orders gives one result, votes-only hour, no docu
+          +ment without metric fields, float/NaN input as Spark gives it,
+          + `to_int` refusing inexact values;                            
+      125  - retention and MongoDB: hours up to the cutoff, the cutoff ho
+           ur not swept, demo retention, games without an hourly document
+            kept, one transaction per hour, empty hours skipped, `Int64` 
+           and whole-document upserts;
+      126  - cycle: first run from the archive start with the cutoff from
+            data "now", recompute after the latest aggregate, a failing h
+           our writing nothing and skipping the sweep, no data, sink and 
+           aggregates isolated, an ERROR with the streak on every failing
+            cycle, a dead SparkSession ending the process;
+      127  - config: required variables, defaults, overrides, invalid val
+           ues, the 25 h minimum;
+
+● Poprawione: peak_players jest teraz maksimum ze wszystkich eventów
+  game/players w godzinie, a players dalej pochodzi z ostatniego kubełka. Testów
+  nie uruchamiałem.
+
+  Kod (hourly.py (src/gametrend/batch/hourly.py)): szczyt liczę z obserwacji
+  przed latest_per_bucket. Bierze tylko obserwacje z liczonych godzin, więc
+  godzina poprzedzająca (potrzebna jako poprzednik dla new_visits) do szczytu
+  nie wpada. Dokładne kopie są usuwane wcześniej, w Sparku. Maksimum nie zależy
+  od kolejności eventów.
+
+  Testy (test_hourly.py (tests/batch/test_hourly.py)):
+  - nowy: szczyt w środku kubełka, 5 obserwacji 10/80/12/11/10 daje
+    peak_players=80 i players=10;
+  - nowy: wysoka liczba graczy w godzinie poprzedzającej nie wchodzi do szczytu;
+  - test_roblox_hour ma teraz peak_players 30 zamiast 20. Wartość 30 z 13:06
+    była nadpisywana w swoim kubełku przez 13:07, czyli to dokładnie ten błąd.
+  - Test sparkowy się nie zmienia, bo tam szczyt i tak wypada na ostatnim
+    kubełku.
+
+  Docs: w batch/README.md (architecture/batch/README.md) poprawiłem zdanie o
+  peak_players i listę testów.
+
+  uv run pytest tests/batch -m "not spark"
+  docker compose run --rm --no-deps batch pytest -m spark tests/batch

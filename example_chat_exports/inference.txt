@@ -1,0 +1,416 @@
+
+> <ide_opened_file>The user opened the file docker-compose.yml in the IDE. This may or may not
+  be related to the current task.</ide_opened_file>
+
+> ML gotowe i zacommitowane: cechy i predykcja siedza w common, bootstrap.json
+  jest w infra/models, mongo-init go laduje, retrening chodzi w batchu. teraz
+  speed ma zaczac z tego korzystac, czyli liczyc trend_score i projection_3h.
+
+  przejrzyj AGENTS.md, docs speeda (scoring i field groups), kontrakt mongo:
+  model_coeffs z regula wyboru modelu, metric definitions z regulami
+  nieobecnosci i model features. do tego docs common i kod cech i predykcji,
+  ktory powstal przy ML. ustalenia z docs sa wiazace.
+
+  co chce dostac:
+  - na poczatku kazdego mikrobatcha speed czyta model wg reguly wyboru:
+  najnowszy retrain, a jak go nie ma, bootstrap. per model i platforma
+  - dla gier roblox z mikrobatcha jeden find na games (genre_l1, created) i
+  jedna agregacja na game_metrics_hourly (trailing_level, liczba godzin do cold
+  startu, like_ratio)
+  - referencje 1h/2h/3h do slope'u z tego samego odczytu historii co growth,
+  tylko z dodatkowym zakresem 2h
+  - trend_score i projection_3h liczone wspolnymi funkcjami z common, w grupie
+  pol game / players, wiec nowsza obserwacja je przelicza albo kasuje
+  - brak modelu albo brak danych do cech daje brak pola, nigdy zero
+  - logika czysta, testowana na fake store jak reszta speeda
+
+  skill grilling, ale tylko 2 pytania, te najwazniejsze, kazde osobno i z twoja
+  rekomendacja. kodu jeszcze nie, komendy tylko wypisz
+
+● Skill(grilling)
+  ⎿  Loaded skill
+
+  Read 1 file, ran 3 shell commands (ctrl+o to expand)
+
+● Przeczytałem docs speeda, common, kontrakt Mongo i features.py; teraz
+  sprawdzam kilka faktów (wielkość tracked setu, wersję MongoDB, format
+  bootstrap.json), żeby dobrać 2 pytania.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Pierwsze pytanie poniżej. Drugie zadam po Twojej odpowiedzi, bo przy jednym
+  pytaniu naraz łatwiej coś zmienić.
+
+  Fakty, które sprawdziłem: Roblox ma limit około 1 500 śledzonych gier (batch §
+  Tracked set rules (architecture/batch/README.md#tracked-set-rules)), MongoDB
+  jest w wersji 7.0.16 ($top i $setWindowFields są dostępne). Wspólne funkcje z
+  features.py (src/gametrend/common/features.py) przyjmują gotowe wartości jako
+  Trailing(n_hours, level, like_ratio) albo liczą je same przez
+  HourlyHistory.trailing.
+
+  ---
+
+  ❓ Q1 - Gdzie liczyć trailing_level, liczbę godzin do cold startu i
+  like_ratio?
+
+  Docs ustalają, że na mikrobatch jest jedna agregacja na game_metrics_hourly po
+  7 dniach przed każdą godziną z mikrobatcha. Nie ustalają, czy ta agregacja
+  liczy gotowe wartości, czy tylko oddaje surowe godziny. Od tego zależy, czy
+  definicja tych trzech wartości istnieje w jednym miejscu, czy w dwóch.
+
+  - (A) Agregacja liczy gotowe wartości w MongoDB. Wynik to jeden wiersz na
+    (gra, godzina docelowa): liczba godzin z players, średnia log1p(players) i
+    like_ratio z ostatniej godziny, która ma up + down > 0 (przez $top, a 0.5
+    gdy takiej nie ma). Speed dostaje tylko kilka tysięcy wierszy, w accelerated
+    replay i dla 1 500 gier to tanie. Wada: definicja istnieje drugi raz, w MQL
+    obok HourlyHistory.trailing, z którego korzysta trening. Agregacji nie da
+    się sprawdzić na fake store, więc to, że oba miejsca liczą to samo, nie ma
+    testu. Brzegi okna, pomijanie godzin bez players i wybór ostatnich głosów to
+    dokładnie te miejsca, w których definicje się rozjeżdżają.
+  - (B) Agregacja tylko filtruje i grupuje. $match po grach i oknie [min godzina
+    - 7 d, max godzina), potem $group po grze z $push {hour_ts, players, up,
+    down}. Python buduje HourlyHistory i woła trailing(ts), czyli ten sam kod co
+    trening, przetestowany na fake store. Wada: przy 1 500 grach to około 250
+    tys. małych dokumentów (rzędu dziesiątek MB) w każdym mikrobatchu, a to
+    będzie najdroższy odczyt speeda.
+  - (C) Jak (B), ale z cache'em między mikrobatchami. Odpada: docs ustalają
+    odczyt w każdym mikrobatchu, a batch dokłada godziny z opóźnieniem.
+
+  ➡️ Rekomenduję (A), z dwoma zabezpieczeniami. Pipeline powstaje w czystej
+  funkcji w windows.py (tak jak history_filter), a test na fake store sprawdza
+  jego kształt. Wynik idzie jako Trailing do expected_players_features, czyli
+  dokładnie tą drogą, którą przewiduje common § Model features
+  (architecture/common/README.md#design--rules). Ryzyko rozjazdu z treningiem
+  zamykamy jednym ręcznym porównaniem na mocku: trailing z agregacji kontra
+  HourlyHistory.trailing dla kilku gier. Komendę dopiszę do planu. Przy (B)
+  odczyt ćwierć miliona dokumentów co mikrobatch rozwala budżet „kilkudziesięciu
+  sekund na 50 000 eventów” z Micro-batch log
+  (architecture/speed/README.md#micro-batch-log).
+
+  Wybierasz (A)?
+
+> Q1: A, czyli liczymy w mongo, ale nie cala definicje. ceny B nie zaplace,
+  cwierc miliona dokumentow co mikrobatch to za duzo
+
+  zrobmy to tak, zeby w MQL zostalo jak najmniej logiki:
+  - granice okna (min godzina - 7d itd.) liczy czysta funkcja w pythonie i
+  wstawia je do pipeline'u. to juz masz w windows.py i to da sie przetestowac
+  - agregacja oddaje surowe kawalki per gra i godzina docelowa: n godzin z
+  players, suma log1p(players) i up/down z ostatniej godziny z up+down>0 (bez
+  fallbacku)
+  - dzielenie, 0.5 przy braku glosow i cold start robi python, ta sama funkcja
+  z common co w treningu. w MQL zostaje filtr, $ln i $top, nic wiecej
+
+  i zamiast recznego porownania na mocku daj normalny test z markerem (np.
+  mongo), odpalany jak sparkowe w kontenerze na prawdziwym mongo z compose:
+  wrzuca godziny z brzegami okna, godzinami bez players i bez glosow, a potem
+  porownuje wynik agregacji z HourlyHistory.trailing. reczne sprawdzenie zrobie
+  raz i zapomne, a test zostanie
+
+  dawaj drugie
+
+● Q1 zapisuję tak, jak to opisałeś. Wynikają z tego trzy rzeczy, które trafią do
+  planu:
+
+  - common: nowa czysta funkcja, która z surowych kawałków (n_hours, suma log1p,
+    up/down albo ich brak) robi Trailing. Liczy dzielenie i fallback 0.5. Ta
+    sama funkcja kończy HourlyHistory.trailing, więc trening i speed przechodzą
+    przez jeden kod. Zmienia się zachowanie common, a to wymaga przeglądu od ml
+    (w praktyce Twojego).
+  - Marker mongo: AGENTS.md § Testing (AGENTS.md#testing) dziś zna tylko marker
+    spark i mówi, że testy jednostkowe działają bez Dockera. Test z markerem
+    mongo jest testem integracyjnym, domyślnie pomijanym. Trzeba go dopisać do
+    AGENTS.md i do RUNNING.md (architecture/RUNNING.md#running-tests) w tym
+    samym PR. To nie jest konflikt z konstytucją, tylko nowa reguła, i decyzja
+    należy do Ciebie. Uznaję, że ją właśnie podjąłeś.
+  - Docs speeda i common: opis Inputs i Scoring trzeba będzie doprecyzować: w
+    MQL zostaje filtr, $ln i $top. Zrobię to dopiero po potwierdzeniu, że kod
+    działa.
+
+  ---
+
+  ❓ Q2 - Co robi speed, gdy wybrany dokument modelu nie pasuje do cech, które
+  liczy common?
+
+  predict celowo ignoruje cechę bez współczynnika, bo tak mówi kontrakt. To samo
+  działa jednak w drugą stronę: współczynnik dla cechy, której speed nie liczy,
+  też po cichu daje 0. Kontrakt tego przypadku nie opisuje. Dokument może nie
+  pasować w trzech sytuacjach: retrain po zmianie listy cech, genre_ spoza
+  genre_levels albo brak intercept. Wtedy speed zapisuje sensownie wyglądające,
+  ale błędne trend_score i projection_3h, a w logu nic tego nie zdradza.
+  Złamałoby to regułę 5 (nigdy po cichu się nie rozjeżdżać).
+
+  Sprawdzenie przy odczycie: każdy klucz coeffs poza intercept musi należeć do
+  expected_players_names(genre_levels) albo projection_names(), a intercept musi
+  istnieć. Co, gdy sprawdzenie nie przejdzie?
+
+  - (A) Model uznany za nieobecny dla tej pary (model, platforma). Pola są
+    kasowane przez $unset, tak jak przy braku modelu. Linia logu mikrobatcha
+    pokazuje model invalid: <model>/<platform> <source> <trained_at>. Strumień
+    działa dalej, a growth i new_visits liczą się normalnie.
+  - (B) Fail fast: mikrobatch rzuca błąd. Ten sam dokument zostaje jednak w
+    Mongo, więc kontener restartuje się w kółko i stoi cały speed, razem z
+    growth, do następnego retrainu.
+  - (C) Powrót do bootstrapu: łamie wiążącą regułę wyboru modelu („najnowszy
+    retrain”).
+
+  ➡️ Rekomenduję (A). Brak poprawnego modelu daje brak pola, czyli tak samo jak
+  brak modelu w ogóle (reguła 9). Problem widać w logu każdego mikrobatcha, a
+  reszta speeda nie płaci za zepsuty retrain. Przy okazji linia logu zawsze
+  pokazuje wybrany model (source, trained_at) dla każdej pary, nie tylko przy
+  błędzie. Dzięki temu na mocku od razu widać, czy speed wziął bootstrap, czy
+  retrain. Wymaga to też jednego zdania w kontrakcie przy model selection, bo
+  przypadek „niepasujący dokument” należy do kontraktu: zmiana kontraktu w tym
+  samym PR.
+
+  Wybierasz (A)?
+
+> Q1 dopiski: wspolna funkcja w common, marker mongo w AGENTS.md i RUNNING.md w
+  tym samym PR (tak, to moja decyzja), docs speeda i common po potwierdzeniu.
+  ok
+
+  Q2: A, niepasujacy model traktujemy jak brak modelu, $unset, warn w logu. i
+  dobry pomysl z logowaniem wybranego modelu w kazdej linii, bierz
+
+  ale sprawdzenie zrob scislej, bo w twojej wersji brakujacy wspolczynnik dalej
+  przechodzi po cichu (np. retrain bez level w projekcji dalby slope-only
+  model). warunek: klucze coeffs to dokladnie preprocessing.features plus
+  intercept, a preprocessing.features zawiera sie w nazwach, ktore liczy common
+  dla tych genre_levels. i niech to bedzie jedna funkcja walidujaca w common,
+  ktora wola tez ml przed zapisem dokumentu (retrain i bootstrap). wtedy
+  zepsuty model w ogole nie powinien trafic do mongo, a speed sprawdza tylko na
+  wszelki wypadek
+
+  dobra, koniec pytan. implementuj: funkcja trailing z kawalkow i walidacja
+  modelu w common, pipeline agregacji i odczyt modelu w speedzie, scoring w
+  grupach pol, testy unit + test z markerem mongo. komendy do testow mi wypisz.
+  na koniec lista zmian w docs (speed, common, kontrakt, AGENTS.md,
+  RUNNING.md) i zmiany kontraktu do opisu PR
+
+● Ustalenia zamknięte. Czytam teraz resztę kodu speeda, ml (zapis modeli) i
+  testy, żeby wpiąć zmiany.
+
+  Ran 4 shell commands · 1 failed (ctrl+o to expand)
+
+● Mam pełen obraz. Sprawdzam jeszcze PAIRS w ml, pomocnicze funkcje z metrics.py
+  i obecne testy speeda, żeby trzymać się ich stylu.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Zaczynam od common: trailing_from_parts, check_model i MODEL_PAIRS (przenoszę
+  je z ml, żeby speed nie importował ml).
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Teraz ml: walidacja przed zapisem w retrainie i w bootstrapie.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Dopisuję testy common (trailing z kawałków, walidacja modelu).
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Błąd pierwszeństwa operatorów w komunikacie (| kontra -), poprawiam.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Teraz testy ml dla walidacji przed zapisem.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Common i ml gotowe (149 testów zielonych). Teraz speed: wybór modelu,
+  zapytania o games i game_metrics_hourly, scoring.
+
+● Write(src\gametrend\speed\models.py)
+  ⎿  Wrote 86 lines to src\gametrend\speed\models.py
+       1 """Which model speed scores with (architecture/speed/README.md,
+         Scoring; model selection rule in
+       2 architecture/contracts/mongodb-collections.md#model_coeffs).
+       3
+       4 Pure: the `model_coeffs` documents in, the chosen model per (mod
+         el, platform) out. A chosen document that does
+       5 not fit the common feature functions (common.features.check_mode
+         l) counts as no model: the fields it would
+       6 give stay absent, and the reason goes to the log. There is no fa
+         llback to another document.
+     … +80 lines (ctrl+o to expand)
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Te błędy są oczekiwane (nowe pola w grupach, nowy zakres 2 h, nowe metody
+  store'a). Aktualizuję istniejące testy.
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Teraz FakeStore i nowe testy speeda.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Piszę nowe pliki testów: wybór modelu, scoring modeli, zakresy i pipeline,
+  mikrobatch.
+
+● Write(tests\speed\test_models.py)
+  ⎿  Wrote 57 lines to tests\speed\test_models.py
+       1 from gametrend.speed.models import select_models
+       2
+       3 from .helpers import model_doc, t
+       4
+       5 PR = ("projection_3h", "roblox")
+       6
+       7
+       8 def test_latest_retrain_wins_even_when_the_bootstrap_is_later():
+       9     docs = [model_doc(source="retrain", trained_at=t("00:00", da
+         y=3), coeffs={"level": 1.0}),
+     … +48 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Speed przechodzi (77 testów). Dopisuję testy mikrobatcha i joba, a potem
+  przenoszę importy dopisanych testów na górę plików.
+  Ran 2 shell commands (ctrl+o to expand)
+
+● Importy przenoszę ręcznie, tak jest pewniej.
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+● Wszystkie testy zielone (483). Teraz test z markerem mongo: porównanie
+  agregacji z HourlyHistory.trailing na prawdziwym MongoDB.
+
+● Write(tests\speed\test_trailing_mongo.py)
+  ⎿  Wrote 104 lines to tests\speed\test_trailing_mongo.py
+       1 """The `game_metrics_hourly` aggregation of speed against the tr
+         aining code, on a real MongoDB.
+       2
+       3 Marker `mongo`: needs `MONGO_URI` (set in the speed container);
+         skipped without it. Commands:
+       4 architecture/RUNNING.md#running-tests. Each run uses its own tem
+         porary database and drops it.
+       5 """
+       6
+       7 import math
+     … +97 lines (ctrl+o to expand)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Bez MONGO_URI test się pomija, zgodnie z założeniem. Sprawdzam jeszcze, czy
+  test sparkowy speeda (u Ciebie leci w kontenerze) nie używa starego interfejsu
+  store'a.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Na koniec sprawdzam, czy obecny infra/models/bootstrap.json przechodzi nową
+  walidację.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+● Zrobione: speed liczy teraz trend_score i projection_3h. uv run pytest -m "not
+  spark" daje 483 passed i 1 skipped. Pominięty jest nowy test z markerem
+  mongo, bo wymaga MONGO_URI. Nie odpalałem go ani testów sparkowych, nie
+  testowałem też niczego na mocku. Niczego nie commitowałem. Jesteś na feat/m3,
+  a AGENTS.md chce branchy w stylu speed/model-scoring.
+
+  Co powstało
+
+  common (features.py (src/gametrend/common/features.py))
+  - trailing_from_parts(n_hours, level_sum, up, down): tu jest dzielenie,
+    fallback 0.5 i liczba godzin do cold startu. HourlyHistory.trailing
+    (trening) też kończy się na tej funkcji.
+  - check_model(doc) i InvalidModel: klucze coeffs muszą być dokładnie
+    preprocessing.features plus intercept, a features muszą należeć do nazw,
+    które liczy common dla danych genre_levels. Dołożyłem dwa sprawdzenia spoza
+    Twojej listy: znana para (model, platforma) oraz współczynniki jako
+    skończone liczby, żeby NaN nigdy nie trafił do Mongo.
+  - MODEL_PAIRS przeniosłem tu z ml, żeby speed nie importował ml.
+
+  ml
+  - MongoModelStore.write i bootstrap wołają check_model przed zapisem. Zepsuty
+    model w retrainie wywala krok batcha z błędem, nie jest po cichu pomijany. W
+    bootstrapie kończy się BootstrapError i plik nie powstaje.
+  - Obecny bootstrap.json przechodzi walidację.
+
+  speed
+  - models.py (src/gametrend/speed/models.py): wybór modelu wg reguły (retrain z
+    najnowszym trained_at, inaczej bootstrap), potem check_model. Niepasujący
+    model liczy się jak brak modelu, bez fallbacku.
+  - windows.py (src/gametrend/speed/windows.py):
+    - level_range dla referencji 1/2/3 h, liczony od ts. Zakresy 1 h i 3 h i tak
+      mieszczą się w zakresach growth, więc realnie dochodzi tylko 2 h.
+    - games_filter.
+    - trailing_pipeline: granice okien liczy Python, w MQL zostaje filtr, $ln i
+      $top.
+  - scoring.py (src/gametrend/speed/scoring.py): model_scores, GameContext,
+    trailing_by_game, games_by_id, game_contexts. Referencje biorę z tej samej
+    połączonej historii co growth.
+  - writes.py (src/gametrend/speed/writes.py): trend_score i projection_3h w
+    grupie pól game / players, więc nowsza obserwacja je przelicza albo kasuje.
+  - Kolejność odczytów w mikrobatchu (microbatch.py
+    (src/gametrend/speed/microbatch.py)): najpierw modele, potem historia, potem
+    jeden find na games i jedna agregacja. Find i agregacja idą tylko wtedy,
+    gdy jest poprawny model expected_players.
+  - Log: każda linia pokazuje wybrany model per para, liczbę dokumentów z games
+    i wierszy z agregacji. Przy niepoprawnym modelu leci dodatkowo osobny
+    WARNING model invalid: ....
+
+  Testy: nowy test_models.py (tests/speed/test_models.py), rozszerzone testy
+  speeda, common i ml. Nowy test_trailing_mongo.py
+  (tests/speed/test_trailing_mongo.py) z markerem mongo: brzegi okna, godziny
+  bez players, bez głosów i z 0/0, gra bez dokumentów, inna platforma, dwie
+  godziny docelowe. Porównuje wynik agregacji z HourlyHistory.trailing. Marker
+  jest zarejestrowany w pyproject.toml.
+
+  Komendy
+
+  uv run pytest -m "not spark"                                    # wszystko bez
+  Sparka (mongo się pomija)
+  docker compose up -d; docker compose wait mongo-init            # Kafka +
+  MongoDB
+  docker compose run --rm --no-deps speed pytest -m mongo         # agregacja vs
+  trening na prawdziwym Mongo
+  docker compose run --rm --no-deps speed pytest -m spark tests/speed
+  docker compose --profile spark up -d speed; docker compose logs -f speed   #
+  na mocku: szukaj "models expected_players/roblox=bootstrap ..."
+
+  Test mongo można też puścić z hosta:
+
+  $env:MONGO_URI="mongodb://127.0.0.1:27017/?directConnection=true"; uv run
+  pytest -m mongo
+
+  Docs do zmiany po Twoim potwierdzeniu
+
+  - speed README:
+    - status trend score, projection z planned na in-progress;
+    - Inputs bez „planned”, z opisem kawałków agregacji;
+    - w tabeli grup pól usunąć „(planned)”;
+    - Scoring: zakresy 1/2/3 h (docs mówią tylko o „extra 2 h”, efekt jest ten
+      sam) i to, że niepoprawny model liczy się jak brak modelu;
+    - Micro-batch log: modele, games, hourly, warning;
+    - code map z models.py, sekcja testów;
+    - open question o rankingu dashboardu.
+  - common README: status „used by ml, not yet by speed” zmienić na używany
+    przez oba; opisać trailing_from_parts, check_model i MODEL_PAIRS; code map,
+    testy.
+  - ml README: walidacja przed zapisem, PAIRS z common. Tego nie było na Twojej
+    liście, ale ml też się zmieniło.
+  - AGENTS.md § Testing: marker mongo (prawdziwe MongoDB, MONGO_URI, bez niego
+    test się pomija). To jest w tym samym PR, zgodnie z Twoją decyzją.
+  - RUNNING.md § Running tests: komenda -m mongo w kontenerze i z hosta.
+  - architecture/README.md: statusy w indeksie.
+
+  Zmiany kontraktu do opisu PR (mongodb-collections.md
+  (architecture/contracts/mongodb-collections.md))
+
+  1. model_coeffs, Model selection: dochodzi zdanie: wybrany dokument, którego
+     klucze coeffs nie są dokładnie preprocessing.features plus intercept
+     (skończone liczby) albo którego preprocessing.features wykraczają poza
+     Model features
+     (architecture/contracts/mongodb-collections.md#model-features) dla jego
+     genre_levels, liczy się jak brak modelu; nie ma powrotu do innego
+     dokumentu; ml takich dokumentów nie zapisuje.
+  2. Metric definitions, Trend score i Projection: „there is no model” zmienić
+     na „there is no valid model (see Model selection)”.
+
+  Producentem jest ml, konsumentami speed i dashboard, czyli w praktyce przegląd
+  robisz Ty.
+
+  Gdy potwierdzisz, że kod działa na mocku, zaktualizuję powyższe pliki w
+  architecture/ i AGENTS.md.
