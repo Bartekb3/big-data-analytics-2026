@@ -1,11 +1,10 @@
-$ uv run pytest -m "not spark and not live and not mongo"
-============================= test session starts =============================
+﻿============================= test session starts =============================
 platform win32 -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0
 rootdir: C:\Users\bartek\Desktop\sem9\big_data\big-data-analytics-2026
 configfile: pyproject.toml
 testpaths: tests
 plugins: anyio-4.16.0
-collected 651 items / 17 deselected / 634 selected
+collected 656 items / 20 deselected / 636 selected
 
 tests\batch\test_archive.py .............                                [  2%]
 tests\batch\test_config.py ..............                                [  4%]
@@ -14,7 +13,7 @@ tests\batch\test_hours.py ............                                   [  9%]
 tests\batch\test_loop.py ...........                                     [ 11%]
 tests\batch\test_mongo.py .....                                          [ 11%]
 tests\batch\test_retention.py ......                                     [ 12%]
-tests\collector\test_archive.py .......                                  [ 14%]
+tests\collector\test_archive.py .......                                  [ 13%]
 tests\collector\test_extract.py .......                                  [ 15%]
 tests\collector\test_feeds.py ........                                   [ 16%]
 tests\collector\test_http.py ..............                              [ 18%]
@@ -22,32 +21,32 @@ tests\collector\test_idlist.py .....                                     [ 19%]
 tests\collector\test_records.py .....                                    [ 20%]
 tests\collector\test_stats_cli.py ......                                 [ 21%]
 tests\common\test_features.py ................................           [ 26%]
-tests\common\test_history.py ............                                [ 28%]
+tests\common\test_history.py ............                                [ 27%]
 tests\common\test_kafka_contract.py .......                              [ 29%]
 tests\common\test_metrics.py ................................            [ 34%]
 tests\common\test_normalize.py ....                                      [ 34%]
 tests\common\test_retention.py ......                                    [ 35%]
 tests\dashboard\test_views.py .......................................... [ 42%]
-....                                                                     [ 43%]
+....                                                                     [ 42%]
 tests\demo\test_backfill.py ........                                     [ 44%]
 tests\demo\test_cli.py ....                                              [ 44%]
 tests\demo\test_run.py ......                                            [ 45%]
-tests\ingestion\test_events.py ....................                      [ 49%]
+tests\ingestion\test_events.py ....................                      [ 48%]
 tests\ingestion\test_http.py .......                                     [ 50%]
-tests\ingestion\test_runner.py ..................                        [ 52%]
+tests\ingestion\test_runner.py ....................                      [ 53%]
 tests\ingestion\test_validate_state_schedule.py .........                [ 54%]
-tests\matching\test_candidates.py ...                                    [ 54%]
+tests\matching\test_candidates.py ...                                    [ 55%]
 tests\matching\test_config.py ....                                       [ 55%]
 tests\matching\test_dataset_store.py ....                                [ 56%]
-tests\matching\test_evaluate.py ...........                              [ 57%]
+tests\matching\test_evaluate.py ...........                              [ 58%]
 tests\matching\test_export.py ........                                   [ 59%]
 tests\matching\test_run.py ......                                        [ 60%]
 tests\matching\test_scoring.py ...........                               [ 61%]
 tests\matching\test_search.py ..................                         [ 64%]
 tests\matching\test_store.py .......                                     [ 65%]
 tests\matching\test_titles.py .....                                      [ 66%]
-tests\ml\test_bootstrap.py .........                                     [ 67%]
-tests\ml\test_build_dataset.py ......                                    [ 68%]
+tests\ml\test_bootstrap.py .........                                     [ 68%]
+tests\ml\test_build_dataset.py ......                                    [ 69%]
 tests\ml\test_dataset.py .........................                       [ 72%]
 tests\ml\test_retrain.py ..........                                      [ 74%]
 tests\ml\test_same_result.py .                                           [ 74%]
@@ -65,4 +64,4 @@ tests\speed\test_scoring.py ...............................              [ 96%]
 tests\speed\test_windows.py .............                                [ 98%]
 tests\speed\test_writes.py ..........                                    [100%]
 
-===================== 634 passed, 17 deselected in 11.79s =====================
+===================== 636 passed, 20 deselected in 23.53s =====================

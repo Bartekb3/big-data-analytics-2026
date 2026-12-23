@@ -1,0 +1,10 @@
+﻿============================= test session starts ==============================
+platform linux -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0 -- /opt/venv/bin/python
+rootdir: /app
+configfile: pyproject.toml
+testpaths: tests
+collecting ... collected 656 items / 655 deselected / 1 selected
+
+tests/speed/test_trailing_mongo.py::test_aggregation_equals_the_training_trailing_values PASSED [100%]
+
+====================== 1 passed, 655 deselected in 10.44s ======================
